@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><title>Orbit / Counter</title>
+  <style>
+    body {
+      background: #18233a;
+      color: #d8ecec;
+      font: 20px system-ui;
+      display: grid;
+      place-content: center;
+      min-height: 92vh;
+      text-align: center;
+    }
+    h1 {
+      font-size: 96px;
+      margin: 14px;
+    }
+    button {
+      font: inherit;
+      padding: 0.7em 3em;
+      border: none;
+      background: #bdf485;
+      color: #162338;
+      border-radius: 2em;
+      cursor: pointer;
+    }
+    span {
+      letter-spacing: 0.18em;
+    }
+  </style>
+  <span>ORBIT / PLAYGROUND</span>
+  <h1 id="score">0</h1>
+  <button id="plus">加一</button>
+  <script type="module">
+    import { next } from './counter.mjs';
+    const score = document.querySelector('#score');
+    document.querySelector('#plus').onclick = () => {
+      score.textContent = next(Number(score.textContent));
+      console.log('score updated');
+    };
+  </script>
+</html>

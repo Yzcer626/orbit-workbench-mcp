@@ -1,0 +1,34 @@
+{
+  "name": "orbit-workbench-mcp",
+  "version": "1.0.0",
+  "description": "A local-first coding workbench for Gemini and MCP clients: reviewed edits, checkpoints, jobs, TypeScript intelligence and browser QA.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node src/cli.mjs serve",
+    "demo": "node src/cli.mjs demo",
+    "work": "node src/cli.mjs work",
+    "console": "node src/cli.mjs console",
+    "stdio": "node src/cli.mjs stdio",
+    "doctor": "node src/cli.mjs doctor",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "check": "node scripts/check.mjs",
+    "format": "prettier --write ."
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "diff": "8.0.4",
+    "express": "5.3.0",
+    "ignore": "7.0.17",
+    "playwright-core": "1.66.1",
+    "re2js": "2.12.0",
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "prettier": "3.10.3"
+  }
+}

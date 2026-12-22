@@ -1,0 +1,11 @@
+node_modules/
+coverage/
+.env*
+*.log
+*.local.*
+.orbit/
+.playwright/
+.orbit-*/
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
