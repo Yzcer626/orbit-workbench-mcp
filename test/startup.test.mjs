@@ -234,23 +234,108 @@ test(
     await page.getByText('已复用 Gemini 标签页', { exact: true }).first().waitFor();
     assert.equal(calls(), 1);
     await page.locator('#nav [data-tab=settings]').click();
-    const reconnect = page.getByRole('checkbox', { name: 'MCP 自动重连' });
+    const launchSettings = page.getByRole('region', { name: '一键启动与重连' });
+    const reconnect = launchSettings.getByRole('checkbox', { name: 'MCP 自动重连' });
     assert.ok(await reconnect.isChecked());
     await reconnect.uncheck();
-    await page.getByRole('button', { name: '保存启动设置' }).click();
+    await launchSettings.getByRole('button', { name: '保存启动设置' }).click();
     assert.equal(auth.reconnect, true);
+    await page.locator('dialog small').filter({ hasText: '重新配对' }).waitFor();
     await page.locator('dialog').getByRole('button', { name: '确认', exact: true }).click();
     await page.getByText('已保存本项目的启动设置。').waitFor();
     assert.equal(auth.reconnect, false);
     await page.setViewportSize({ width: 360, height: 740 });
     await page.locator('#nav [data-tab=connect]').click();
     await page.getByText('仅本次进程有效', { exact: true }).waitFor();
+    assert.equal(await page.locator('#toast').isVisible(), false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.locator('#nav [data-tab=settings]').click();
-    await page.getByRole('button', { name: '停止工作台' }).click();
+    await page
+      .getByRole('region', { name: '工作台维护' })
+      .getByRole('button', { name: '停止工作台' })
+      .click();
+    await page.locator('dialog small').filter({ hasText: '不会撤销' }).waitFor();
     await page.locator('dialog').getByRole('button', { name: '确认', exact: true }).click();
     await page.getByText('已请求停止。', { exact: false }).waitFor();
     assert.equal(await page.evaluate(() => sessionStorage.getItem('orbit')), null);
     assert.deepEqual(issues, []);
+  },
+);
+
+test(
+  'console: optional explanations, accessible details and inline confirmation consequences',
+  { skip: process.env.ORBIT_BROWSER_TEST !== '1' },
+  async (t) => {
+    const { cfg, key, auth } = await mock(t);
+    auth.localToken();
+    const browser = await launch('auto');
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 740 }, hasTouch: true });
+    page.setDefaultTimeout(5000);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const region = (name) => page.getByRole('region', { name, exact: true });
+    const tip = page.getByRole('tooltip');
+    await page.goto(cfg.admin + '/#' + key);
+    await button('在浏览器打开').waitFor();
+    assert.ok(!(await page.locator('#content').innerText()).includes(cfg.filename));
+    await page.locator('[data-tab=settings]').click();
+    const info = button('说明：MCP 自动重连');
+    await info.waitFor();
+    assert.equal(await tip.count(), 0);
+    await info.hover();
+    assert.match(await tip.innerText(), /重启后/);
+    assert.equal(await info.getAttribute('aria-describedby'), await tip.getAttribute('id'));
+    await page.mouse.move(0, 0);
+    await tip.waitFor({ state: 'hidden' });
+    await button('设为默认项目').focus();
+    await page.keyboard.press('Tab');
+    assert.match(await tip.innerText(), /重启后/);
+    await page.keyboard.press('Escape');
+    await tip.waitFor({ state: 'hidden' });
+    const preset = region('命令执行').getByLabel('全局权限预设', { exact: true });
+    assert.equal(await preset.isVisible(), false);
+    await page.locator('#permission-settings summary').click();
+    await preset.waitFor();
+    const previous = await preset.elementHandle();
+    await button('刷新').click();
+    await previous.waitForElementState('hidden');
+    await preset.waitFor();
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.locator('#app-settings summary').click();
+    await button('说明：权限').hover();
+    assert.match(await tip.innerText(), /沙箱/);
+    await page.mouse.move(0, 0);
+    await page.locator('#target .help').tap();
+    const box = await tip.boundingBox();
+    assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 360 && box.y + box.height <= 640);
+    await page.locator('#target .help').tap();
+    await tip.waitFor({ state: 'hidden' });
+    await page.locator('[data-tab=connect]').click();
+    const mcp = region('Orbit MCP');
+    await mcp.getByText(cfg.issuer + '/mcp', { exact: true }).waitFor();
+    assert.equal(await page.getByText(cfg.issuer + '/mcp', { exact: true }).count(), 1);
+    assert.ok(await mcp.getByText('最早到期时间').isVisible());
+    assert.ok(await mcp.getByText('暂无请求').isVisible());
+    const methods = region('接入方式');
+    assert.ok(await methods.getByRole('button', { name: '生成临时令牌' }).isVisible());
+    assert.ok(await methods.getByText('需要 HTTPS').isVisible());
+    const management = region('连接管理');
+    const config = management.getByText(cfg.filename, { exact: true });
+    assert.equal(await config.isVisible(), false);
+    await page.locator('#connection-details summary').click();
+    await config.waitFor();
+    const revoke = management.getByRole('button', { name: '撤销全部授权' });
+    await revoke.click();
+    await page.locator('dialog small').filter({ hasText: '不会停止' }).waitFor();
+    assert.equal(await page.locator('dialog .help').count(), 0);
+    await button('取消').click();
+    assert.equal(auth.status().authorized, 1);
+    await revoke.click();
+    await button('确认').click();
+    await mcp.getByText('授权已撤销', { exact: true }).waitFor();
+    assert.equal(await mcp.getByText('最早到期时间').count(), 0);
+    assert.equal(await mcp.getByText('上次 MCP 请求').count(), 0);
+    assert.equal(auth.status().authorized, 0);
+    assert.ok(await config.isVisible());
   },
 );

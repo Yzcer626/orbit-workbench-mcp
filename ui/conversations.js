@@ -6,6 +6,7 @@ import {
   stack,
   flex,
   hint,
+  help,
   label,
   row,
   pill,
@@ -63,6 +64,7 @@ export async function conversations(ctx) {
       body = el('textarea');
     dialog(
       t('sources'),
+      hint(t('connectTranscript')),
       field(t('source'), host),
       field(t('sourcePath'), file),
       pre(data.root),
@@ -112,6 +114,12 @@ export async function conversations(ctx) {
       ]),
     );
   }
+  const sourceActions = flex(
+    button(t('sources'), sources, 'outline', 'connect'),
+    help(t('sources'), t('sourcesHint')),
+  );
+  const problems = list.errors.map((e) => el('p', 'danger', t.message(e.error)));
+  if (!list.items.length) return stack(...problems, el('div', 'empty stack', t('empty'), sourceActions));
   const query = input(t('searchChat'), search);
   const items = stack();
   const current =
@@ -127,7 +135,6 @@ export async function conversations(ctx) {
           .includes(search.toLowerCase()),
     );
     items.replaceChildren(
-      hint(data.root),
       ...matched.map((i) => {
         const item = button(
           label(
@@ -141,7 +148,7 @@ export async function conversations(ctx) {
           'div',
           'row',
           item,
-          tool('more', forkLabel, async () => actions(await call('get', { id: i.id }))),
+          tool('more', t('conversationActions'), async () => actions(await call('get', { id: i.id }))),
         );
       }),
     );
@@ -152,20 +159,15 @@ export async function conversations(ctx) {
     renderItems();
   };
   renderItems();
-  const sidebar = stack(
-    flex(
-      button(t('sources'), sources, 'outline', 'connect'),
-      button(archived ? t('recent') : t('archived'), () => {
-        archived = !archived;
-        renderItems();
-      }),
-    ),
-    query,
-    ...list.errors.map((e) => el('p', 'danger', t.message(e.error))),
-    items,
-  );
-  if (!c) return stack(sidebar, hint(t('connectTranscript')));
+  const toggle = button(archived ? t('recent') : t('archived'), () => {
+    archived = !archived;
+    toggle.textContent = t(archived ? 'recent' : 'archived');
+    renderItems();
+  });
+  if (archived || list.items.some((i) => i.archived)) sourceActions.append(toggle);
+  const sidebar = stack(sourceActions, query, ...problems, items);
   const params = (item, turn) => ({ id: item.id, turn, version: item.version, session: ctx.session });
+  if (!c) return sidebar;
   function native(item, fork = false, turn = item.last) {
     const id = item.nativeId;
     const instructions =
@@ -216,7 +218,7 @@ export async function conversations(ctx) {
       forkLabel + ' · #' + turn,
       hint(item.title),
       hint(warning),
-      el('p', 'warn', t('forkHint')),
+      el('small', 'warn', t('forkHint')),
       item.nativeId && item.host !== 'ide' && (item.host !== 'cli' || turn === item.last)
         ? button(t('forkNative'), () => native(item, true, turn), 'outline')
         : hint(t('noNativeFork')),
@@ -277,24 +279,21 @@ export async function conversations(ctx) {
         button(
           t('removeBranch'),
           () =>
-            dialog(
+            ctx.confirm(
               t('confirmRemoveBranch'),
-              hint(t('removeBranchHint')),
-              button(
-                t('remove'),
-                async () => {
-                  await call('remove', { id: item.id });
-                  opened = false;
-                  await reload();
-                },
-                'danger outline',
-              ),
+              t('removeBranchHint'),
+              async () => {
+                await call('remove', { id: item.id });
+                opened = false;
+                await reload();
+              },
+              { subject: item.title, action: t('remove'), danger: true },
             ),
           'danger',
         ),
       );
     }
-    dialog(item.title, list);
+    dialog(item.title, hint(t('conversationActionsHint')), list);
   }
   async function preview(turn, compact = false, context = false, notes = [], target = ctx.session) {
     await call('update', { id: c.id, turn });
@@ -415,8 +414,7 @@ export async function conversations(ctx) {
         if (interactive && turn.complete)
           block.append(
             flex(
-              tool('fork', forkLabel, () => fork(item, i + 1)),
-              button(t('retryFork'), () => fork(item, i + 1)),
+              button(t('retryFork'), () => fork(item, i + 1), '', 'fork'),
               button(t('geminiWeb'), () => preview(i + 1)),
             ),
           );
@@ -436,16 +434,22 @@ export async function conversations(ctx) {
       'div',
       'sectionhead',
       el('h2', '', c.title),
-      tool('more', forkLabel, () => actions(c)),
+      tool('more', t('conversationActions'), () => actions(c)),
     ),
-    hint(
-      `${t.value('host', c.host)} · ${c.nativeId || c.id.slice(0, 10)} · ${c.last}/${c.turns.length} · ${c.at}`,
+    group(
+      `${t.value('host', c.host)} · ${t(c.copy ? 'importedCopy' : c.verified ? 'workspaceMatches' : 'selectedLocally')}`,
+      [
+        hint(`${c.nativeId || c.id} · ${c.last}/${c.turns.length} · ${c.at}`),
+        hint(c.file || c.parentWorkspace || c.workspace),
+      ],
     ),
-    hint(c.file || c.parentWorkspace || c.workspace),
-    hint(c.copy ? t('importedCopy') : c.verified ? t('workspaceMatches') : t('selectedLocally')),
-    hint(
-      `${t('omittedUnknown')}: ${c.skipped || 0}${c.partial ? ' · ' + t('partialLine') : ''}${c.replaced ? ' · ' + t('sourceReplaced') : ''}`,
-    ),
+    c.skipped || c.partial || c.replaced
+      ? el(
+          'small',
+          'warn',
+          `${t('omittedUnknown')}: ${c.skipped || 0}${c.partial ? ' · ' + t('partialLine') : ''}${c.replaced ? ' · ' + t('sourceReplaced') : ''}`,
+        )
+      : null,
   );
   if (c.parent)
     details.append(
@@ -499,23 +503,20 @@ export async function conversations(ctx) {
       }),
     );
   if (c.host === 'orbit') {
-    const active = ctx.data.sessions.find((s) => s.id === ctx.session)?.branch === c.id;
+    const session = ctx.session;
+    const active = ctx.data.sessions.find((s) => s.id === session)?.branch === c.id;
     controls.append(
       button(
         active ? t('unbind') : t('bind'),
         () => {
-          dialog(
+          ctx.confirm(
             t('changeBranch'),
-            hint(t.session(ctx.session) + ' → ' + (active ? '—' : c.title)),
-            hint(t('changeBranchHint')),
-            button(
-              t('confirm'),
-              async () => {
-                await call('bind', { session: ctx.session, id: active ? null : c.id });
-                await reload();
-              },
-              'primary',
-            ),
+            t('changeBranchHint'),
+            async () => {
+              await call('bind', { session, id: active ? null : c.id });
+              await reload();
+            },
+            { subject: t.session(session) + ' → ' + (active ? '—' : c.title) },
           );
         },
         'outline',

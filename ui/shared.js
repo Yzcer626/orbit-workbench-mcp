@@ -19,7 +19,13 @@ const symbols = {
   settings:
     'M3 6h7m4 0h7M3 12h2m4 0h12M3 18h10m4 0h4 M10 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M5 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
   connect: 'M8 3v5m8-5v5M5 8h14v4a7 7 0 0 1-14 0zM12 19v3',
+  display: 'M3 4h18v12H3zM12 16v4m-5 0h10',
+  launch: 'M12 3v9M6 6a9 9 0 1 0 12 0',
+  shield: 'M12 2 3 5v6q0 8 9 11 9-3 9-11V5z M8 12l3 3 5-6',
+  clients: 'M8 3h8v6H8z M12 9v3m-7 3v-3h14v3 M2 15h6v6H2z M16 15h6v6h-6z',
   refresh: 'M20 10a8 8 0 1 0-1 7 M20 4v6h-6',
+  browser: 'M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M2 12h20M12 2q-8 10 0 20 8-10 0-20',
+  app: 'M3 4h18v16H3zM3 9h18M7 6.5h.2m3 0h.2',
   info: 'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20 M12 11v6m0-10v.3',
   review: 'M6 9h12q2 0 2 2v9q0 2-2 2H6q-2 0-2-2v-9q0-2 2-2 M7 9V6a5 5 0 0 1 10 0v3 M12 14v2',
   turbo: 'M12 2 3 5v6q0 8 9 11 9-3 9-11V5z M12 7v5m0 4v.2',
@@ -77,6 +83,59 @@ export function tool(symbol, title, fn) {
   node.setAttribute('aria-label', title);
   return node;
 }
+let helpId = 0,
+  activeHelp;
+export function dismissHelp(event) {
+  if (!activeHelp) return;
+  const { trigger, tip, top } = activeHelp;
+  // Moving focus can scroll a control into view just before its scroll event arrives.
+  if (event?.type === 'scroll' && trigger.getBoundingClientRect().top === top) return;
+  tip.hidden = true;
+  activeHelp = null;
+}
+export function help(title, text) {
+  const trigger = el('button', 'help', icon('info'));
+  const tip = el('small', 'tooltip', text);
+  tip.id = `help-${++helpId}`;
+  tip.role = 'tooltip';
+  tip.hidden = true;
+  trigger.type = 'button';
+  trigger.setAttribute('aria-label', t('helpFor', { title }));
+  trigger.setAttribute('aria-describedby', tip.id);
+  function show() {
+    dismissHelp();
+    const rect = trigger.getBoundingClientRect();
+    activeHelp = { trigger, tip, top: rect.top };
+    const zoom = trigger.currentCSSZoom || 1;
+    tip.style.maxWidth = `${Math.min(300, (innerWidth - 20) / zoom)}px`;
+    tip.hidden = false;
+    const { width, height } = tip.getBoundingClientRect();
+    const left = Math.min(rect.left + (rect.width - width) / 2, innerWidth - width - 10);
+    const top = rect.bottom + height + 16 <= innerHeight ? rect.bottom + 6 : rect.top - height - 6;
+    tip.style.left = `${Math.max(10, left) / zoom}px`;
+    tip.style.top = `${Math.max(10, top) / zoom}px`;
+  }
+  trigger.onpointerenter = (e) => {
+    if (e.pointerType === 'mouse') show();
+  };
+  trigger.onpointerleave = (e) => {
+    if (e.pointerType === 'mouse' && activeHelp?.tip === tip) dismissHelp();
+  };
+  trigger.onfocus = () => {
+    if (trigger.matches(':focus-visible')) show();
+  };
+  trigger.onblur = () => {
+    if (activeHelp?.tip === tip) dismissHelp();
+  };
+  trigger.onclick = (e) => {
+    e.preventDefault();
+    if (e.pointerType === 'touch' && activeHelp?.tip === tip) dismissHelp();
+    else show();
+  };
+  return el('span', 'help-wrap', trigger, tip);
+}
+export const explain = (title, text) => el('span', 'explained', title, help(title, text));
+
 export function select(choices, value, fn) {
   const node = el('select');
   for (const [key, text] of choices) {
@@ -91,6 +150,23 @@ export function select(choices, value, fn) {
 export function group(title, body, open = false) {
   const node = el('details', '', el('summary', '', title), stack(body));
   node.open = open;
+  return node;
+}
+export function controlGroup(symbol, title, actions, ...items) {
+  const node = el(
+    'section',
+    'control-group',
+    el('div', 'group-heading', el('h2', '', icon(symbol), title), actions),
+    ...items,
+  );
+  node.setAttribute('aria-label', title);
+  return node;
+}
+// Preserve expanded settings across a state refresh, but not across page changes.
+export function section(id, title, body, status) {
+  const heading = [el('span', 'grow', title), status, icon('chevron')];
+  const node = group(heading, body, document.getElementById(id)?.open);
+  node.id = id;
   return node;
 }
 export function permissionMenu(root, p, choose, exceptions) {

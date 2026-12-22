@@ -1,4 +1,4 @@
-import { t, el, button, row, pill, stack, hint, field, flex, group } from './shared.js';
+import { t, el, button, row, pill, stack, flex, section, explain, controlGroup, help } from './shared.js';
 
 export function launcher(ctx) {
   const { status, options } = ctx.data.startup;
@@ -16,47 +16,63 @@ export function launcher(ctx) {
       }
     },
     'outline',
-    'link',
+    'app',
   );
   start.disabled = status === 'opening';
   const failed = !['idle', 'opening', 'app', 'opened', 'reused', 'busy', 'browser', 'consoleOnly'].includes(
     status,
   );
   return row(
-    t('geminiWeb'),
-    status === 'idle' ? t('startup.login') : t.value('launch', status),
+    explain(t('geminiWeb'), `${t('startup.login')} ${t('productWarning')}`),
+    status === 'idle'
+      ? ''
+      : failed
+        ? el('span', 'warn', t.value('launch', status))
+        : t.value('launch', status),
     failed && options.openGemini && ctx.copy('https://gemini.google.com/app', t('startup.copy')),
     button(
       t('startup.browser'),
       () => window.open('https://gemini.google.com/app', '_blank', 'noopener,noreferrer'),
       'outline',
-      'link',
+      'browser',
     ),
     start,
   );
 }
+export function connectionStatus({ state, authorized }) {
+  return pill(
+    t.value('connection', state),
+    state === 'received' ? 'done' : authorized ? 'running' : 'waiting',
+  );
+}
 export function connection(ctx) {
-  const { state, authorized, lastRequest, expiresAt, reconnect } = ctx.data.connection;
+  if (ctx.data.stdio)
+    return controlGroup('connect', 'Orbit MCP', flex(pill('stdio'), help('stdio', t('stdioHint'))));
+  const { authorized, lastRequest, expiresAt, reconnect } = ctx.data.connection;
   const date = (ms) => new Date(ms).toLocaleString(t.locale);
-  return stack(
-    row(
-      t('startup.reconnect'),
-      t(reconnect ? 'startup.remembered' : 'startup.temporary'),
-      pill(
-        t.value('connection', state),
-        state === 'received' ? 'done' : authorized ? 'running' : 'waiting',
-      ),
-      button(t('settings'), () => ctx.go('settings'), 'outline', 'settings'),
+  const metric = (title, value) => el('div', '', el('dt', '', title), el('dd', '', value));
+  return controlGroup(
+    'connect',
+    'Orbit MCP',
+    connectionStatus(ctx.data.connection),
+    el(
+      'div',
+      'endpoint',
+      explain(t('endpoint'), t('endpointHint')),
+      el('code', '', ctx.data.endpoint),
+      ctx.copy(ctx.data.endpoint),
     ),
-    authorized > 0 &&
-      hint(
-        [
-          t('startup.valid', { count: authorized, date: date(expiresAt * 1000) }),
-          lastRequest ? t('startup.last', { date: date(lastRequest) }) : t('startup.wait'),
-        ].join(' · '),
+    el(
+      'dl',
+      'connection-facts',
+      metric(
+        explain(t('startup.policy'), t('startup.reconnectHint')),
+        t(reconnect ? 'startup.remembered' : 'startup.temporary'),
       ),
-    launcher(ctx),
-    !ctx.data.remote && el('small', 'warn', t('startup.loopback')),
+      metric(t('startup.valid'), authorized),
+      authorized > 0 && metric(t('startup.expiry'), date(expiresAt * 1000)),
+      authorized > 0 && metric(t('startup.last'), lastRequest ? date(lastRequest) : t('startup.wait')),
+    ),
   );
 }
 export function startupSettings(ctx) {
@@ -69,12 +85,13 @@ export function startupSettings(ctx) {
     inputs[key] = input;
     const title = t('startup.' + key);
     input.setAttribute('aria-label', title);
-    return row(title, t('startup.' + key + 'Hint'), input);
+    return row(explain(title, t('startup.' + key + 'Hint')), '', input);
   };
   const project = el('input');
   project.value = options.projectName;
   project.maxLength = 100;
   project.placeholder = t('startup.optional');
+  project.setAttribute('aria-label', t('startup.project'));
   const save = async () => {
     const data = { projectName: project.value.trim() };
     for (const [key, box] of Object.entries(inputs)) data[key] = box.checked;
@@ -85,17 +102,17 @@ export function startupSettings(ctx) {
       ctx.toast(t('startup.saved'));
     }
     if (data.reconnect === options.reconnect) return apply();
-    ctx.dialog(
-      t('startup.reconnect'),
-      hint(t('startup.reset')),
-      flex(button(t('confirm'), apply, 'primary'), button(t('cancel'), ctx.close)),
-    );
+    ctx.confirm(t('startup.reconnect'), t('startup.reset'), apply, {
+      subject: t(data.reconnect ? 'startup.enableReconnect' : 'startup.disableReconnect'),
+    });
   };
-  return stack(
-    el('h2', '', t('startup.title')),
+  return controlGroup(
+    'launch',
+    t('startup.title'),
+    button(t('startup.save'), save, 'primary'),
     row(
-      t('startup.default'),
-      t(pinned ? 'startup.pinned' : 'startup.pinHint'),
+      explain(t('startup.default'), t(pinned ? 'startup.pinned' : 'startup.pinHint')),
+      '',
       button(
         t(pinned ? 'startup.unpin' : 'startup.pin'),
         async () => {
@@ -107,15 +124,10 @@ export function startupSettings(ctx) {
     ),
     toggle('reconnect'),
     toggle('openGemini'),
-    group('Antigravity App', [
+    section('app-settings', 'Antigravity App', [
       !installed && el('small', 'warn', t('launch.missing')),
       toggle('reuseTab'),
-      field(t('startup.project'), project),
-      hint(t('startup.projectHint')),
+      stack(explain(t('startup.project'), t('startup.projectHint')), project),
     ]),
-    flex(
-      button(t('startup.save'), save, 'primary'),
-      button(t('connect'), () => ctx.go('connect'), 'outline', 'connect'),
-    ),
   );
 }

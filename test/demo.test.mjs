@@ -136,9 +136,6 @@ test('real console: keyboard, temporary override, fork and responsive navigation
       await page.evaluate(() => {
         document.getElementById('folder').textContent = 'D:\\Projects\\Counter';
         document.getElementById('project').textContent = 'Counter';
-        const rows = document.querySelectorAll('.row');
-        rows[0].querySelector('strong').textContent = 'D:\\Projects\\Counter';
-        rows[1].querySelector('small').textContent = 'http://127.0.0.1:4318/mcp';
       });
       await page.screenshot({ path: 'docs/orbit-v2.png' });
     }
@@ -155,6 +152,7 @@ test('real console: keyboard, temporary override, fork and responsive navigation
     await trigger.click();
     await menu.getByRole('menuitemradio', { name: /极速/ }).click();
     await page.locator('dialog').waitFor();
+    await page.locator('dialog small.warn').filter({ hasText: '沙箱外' }).waitFor();
     await page.keyboard.press('Escape');
     assert.equal(w.permissions.resolve('console').mode, 'review');
     await page.locator('[data-tab=chat]').click();
@@ -171,7 +169,7 @@ test('real console: keyboard, temporary override, fork and responsive navigation
       title: 'Review a file with long lines',
       operations: [{ kind: 'create', path: 'long.txt', text: 'X'.repeat(8000) }],
     });
-    await page.locator('#heading button').click();
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
     async function checkLayout(lang) {
       for (const size of [
         { width: 360, height: 640 },
@@ -217,6 +215,8 @@ test('real console: keyboard, temporary override, fork and responsive navigation
     await page.locator('html[lang="en"][data-theme="light"] #permissions>button').waitFor();
     await page.getByLabel('Language').waitFor();
     assert.equal(await page.getByLabel('Language').inputValue(), 'en');
+    await page.getByRole('button', { name: 'About MCP auto-reconnect' }).hover();
+    assert.match(await page.getByRole('tooltip').innerText(), /after a restart/);
     await page.locator('[data-tab=chat]').click();
     await page.getByText(/Forked from/).waitFor();
     await page.getByText('Continue in Gemini Web', { exact: false }).click();

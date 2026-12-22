@@ -1,5 +1,23 @@
 import { startupSettings } from './startup.js';
-import { t, el, button, stack, flex, hint, row, pill, pre, select, group, modes, field } from './shared.js';
+import {
+  t,
+  el,
+  button,
+  stack,
+  flex,
+  help,
+  hint,
+  row,
+  pill,
+  pre,
+  select,
+  section,
+  controlGroup,
+  modes,
+  field,
+  explain,
+  empty,
+} from './shared.js';
 
 function commands(data, selectable = false) {
   const boxes = [];
@@ -19,7 +37,10 @@ function commands(data, selectable = false) {
           ),
     );
   });
-  return { view: stack(...rows), values: () => boxes.filter((b) => b.checked).map((b) => b.value) };
+  return {
+    view: rows.length ? stack(...rows) : empty(t('noPresets')),
+    values: () => boxes.filter((b) => b.checked).map((b) => b.value),
+  };
 }
 export async function choose(ctx, scope, mode) {
   const { session, permissions: p } = ctx;
@@ -41,7 +62,8 @@ export async function choose(ctx, scope, mode) {
     modes.turbo + ' · ' + t.value('scope', scope),
     pre(ctx.data.root),
     hint(`${t.session(session)} · ${ctx.data.projectId}`),
-    el('p', 'warn', t('trustWarning')),
+    el('small', 'warn', t('trustWarning')),
+    scope !== 'trust' && hint(t('keepTrustHint')),
     list.view,
     flex(
       confirm,
@@ -128,61 +150,78 @@ export async function settings(ctx) {
       );
     return stack(row(title, '', flex(name, add)), ...items);
   });
-  return stack(
-    el('h2', '', t('workbench')),
-    row(t('display'), '', flex(field(t('language'), language), field(t('theme'), theme))),
+  return el(
+    'div',
+    'stack control-page',
+    controlGroup(
+      'display',
+      t('display'),
+      el('div', 'display-controls', field(t('language'), language), field(t('theme'), theme)),
+    ),
     ctx.data.startup && startupSettings(ctx),
-    el('h2', '', t('permissions')),
-    row(t('preset.global'), t('globalHint'), preset(ctx, 'global', p.global)),
-    row(t('preset.project'), ctx.data.root, preset(ctx, 'project', p.project)),
-    row(
-      t('scope.session'),
-      `${t.session(ctx.session)} · ${t.message(p.reason) || t.value('scope', p.effectiveSource)}`,
-      pill(modes[p.mode]),
-      p.override && button(t('reset'), () => choose(ctx, 'session', null), 'outline'),
-    ),
-    row(
-      t('sandbox'),
-      p.sandbox ? t('verifiedIsolation') : t('sandboxRequired'),
-      pill(t(p.sandbox ? 'verified' : 'unavailable')),
-    ),
-    hint(t('modeHint')),
-    group(t('projectTrust'), [
-      commands(data).view,
-      flex(
-        !ctx.data.readOnly && button(t('reviewTrust'), () => choose(ctx, 'trust', 'turbo'), 'outline'),
-        button(
-          t('revokeTrust'),
-          async () => {
-            await ctx.api('permissions', { scope: 'untrust', session: ctx.session });
-            await ctx.refresh(true);
-          },
-          'danger',
+    controlGroup(
+      'shield',
+      t('commandPolicy'),
+      null,
+      section(
+        'permission-settings',
+        explain(t('permissions'), t('modeHint')),
+        [
+          row(
+            t('scope.session'),
+            `${t.session(ctx.session)} · ${t.message(p.reason) || t.value('scope', p.effectiveSource)}`,
+            p.override && button(t('reset'), () => choose(ctx, 'session', null), 'outline'),
+          ),
+          row(explain(t('preset.global'), t('globalHint')), '', preset(ctx, 'global', p.global)),
+          row(t('preset.project'), ctx.data.root, preset(ctx, 'project', p.project)),
+          row(
+            explain(t('sandbox'), t(p.sandbox ? 'verifiedIsolation' : 'sandboxRequired')),
+            '',
+            pill(t(p.sandbox ? 'verified' : 'unavailable')),
+          ),
+        ],
+        pill(modes[p.mode]),
+      ),
+      section('command-trust', explain(t('projectTrust'), t('trustHint')), [
+        commands(data).view,
+        flex(
+          !ctx.data.readOnly &&
+            data.commands.length > 0 &&
+            button(t('reviewTrust'), () => choose(ctx, 'trust', 'turbo'), 'outline'),
+          button(
+            t('revokeTrust'),
+            async () => {
+              await ctx.api('permissions', { scope: 'untrust', session: ctx.session });
+              await ctx.refresh(true);
+            },
+            'danger',
+          ),
         ),
+      ]),
+      section(
+        'exceptions',
+        explain(t('exceptions'), t('exceptionsHint')),
+        rules,
+        data.rules.length > 0 && pill(data.rules.length),
       ),
-    ]),
-    el('h2', '', t('exceptions')),
-    hint(t('exceptionsHint')),
-    ...rules,
-    el('h2', '', t('chat')),
-    row(
-      t('sources'),
-      t('sourcesHint'),
-      button(t('manageSources'), () => ctx.go('chat'), 'outline'),
     ),
-    row(
-      'Orbit 2.1',
-      ctx.data.filename,
-      button(
-        t('doctor'),
-        async () => {
-          ctx.dialog(t('doctor'), hint(t('checking')));
-          const result = await ctx.api('diagnostics');
-          if (document.querySelector('dialog').open) ctx.dialog(t('doctor'), pre(t.details(result)));
-        },
-        'outline',
+    controlGroup(
+      'activity',
+      t('maintenance'),
+      flex(
+        hint('Orbit 2.1'),
+        button(
+          t('doctor'),
+          async () => {
+            ctx.dialog(t('doctor'), hint(t('checking')));
+            const result = await ctx.api('diagnostics');
+            if (document.querySelector('dialog').open) ctx.dialog(t('doctor'), pre(t.details(result)));
+          },
+          'outline',
+        ),
+        help(t('doctor'), t('doctorHint')),
+        ctx.data.startup && button(t('startup.stop'), ctx.stopOrbit, 'outline danger'),
       ),
-      ctx.data.startup && button(t('startup.stop'), ctx.stopOrbit, 'outline danger'),
     ),
   );
 }

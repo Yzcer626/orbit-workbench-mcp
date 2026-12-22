@@ -12,9 +12,9 @@
     <header>
       <img src="/orbit.svg" width="24" height="24" alt="" /><b>Orbit</b><span class="divider">/</span
       ><strong id="project"></strong>
+      <span id="access"></span>
       <div class="spacer"></div>
       <span id="live" role="status"></span>
-      <div class="tools" id="tools"></div>
     </header>
     <div id="offline" role="alert" hidden></div>
     <div id="layout">
@@ -30,7 +30,7 @@
       <div class="spacer"></div>
       <small id="mode"></small><span id="folder"></span>
     </footer>
-    <dialog id="dialog">
+    <dialog id="dialog" aria-labelledby="dialogTitle">
       <div class="sectionhead">
         <h2 id="dialogTitle"></h2>
         <button id="close">✕</button>

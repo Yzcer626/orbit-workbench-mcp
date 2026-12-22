@@ -8,6 +8,17 @@ export const en = {
   activity: 'Activity',
   settings: 'Settings',
   connect: 'Connections',
+  helpFor: 'About {title}',
+  readOnlyHint:
+    'You can view this project but cannot edit files or run commands. To enable writes, stop the workbench and run npm run setup for this project from the Orbit folder.',
+  editsHint: 'Review each file change in Changes before it is written. Commands have separate permissions.',
+  jobsHint:
+    'Only project presets can run. A task may pause between steps for approval. Select it to view logs or stop it.',
+  notesHint: 'View plans, task lists, memories and reports that clients saved for this project.',
+  historyHint:
+    'Orbit saves the original contents of changed files before writing. A restore request shows the diff before you approve it.',
+  qaHint: 'Test a local preview in an isolated browser context. Check the URL and steps before approval.',
+  activityHint: 'Recent reviews, commands and permission changes. Open Tasks to see command output.',
   reopenConsole: 'Reopen the private Console link from your terminal.',
   copy: 'Copy',
   copied: 'Copied',
@@ -17,13 +28,13 @@ export const en = {
   readOnly: 'Read only',
   editsByReview: 'Edits by review',
   connectAction: 'Connect',
-  reviewInbox: 'Review inbox',
-  separateReviews: 'Edits and commands are approved separately.',
+  separateReviews:
+    'Check the diff or requested action before approving. Approving an edit does not approve its verification command.',
   reviewAction: 'Review',
   activeJobs: 'Active tasks',
   handoffHistory: 'History & handoff',
-  importPrivacy: 'Local imports are not automatically shared.',
-  openChat: 'Conversations',
+  importPrivacy:
+    'Only authorized conversations are read locally. Nothing is sent automatically. Switching conversations does not restore files.',
   productWarning:
     'Check the Antigravity workspace. Gemini Web and the native Agent are separate products with independent permissions and usage.',
   verificationWritten: 'Written · verification',
@@ -50,8 +61,10 @@ export const en = {
   'startup.stop': 'Stop workbench',
   'startup.stopHint': 'Stop this project’s service and running jobs? Saved grants will not be revoked.',
   'startup.reconnect': 'MCP auto-reconnect',
+  'startup.enableReconnect': 'Enable auto-reconnect',
+  'startup.disableReconnect': 'Disable auto-reconnect',
   'startup.reconnectHint':
-    'Accept valid grants after a restart. Only verifiers are saved. Local tokens last up to 8 hours; OAuth refresh grants up to 30 days.',
+    'When enabled, valid grants can be reused after a restart. Only verifiers are saved. Local tokens last up to 8 hours; OAuth refresh grants up to 30 days.',
   'startup.openGemini': 'Open Gemini at startup',
   'startup.openGeminiHint':
     'Use the selected browser or Antigravity. When off, still open the Local Console and, if selected, the App.',
@@ -64,8 +77,9 @@ export const en = {
   'startup.pin': 'Set as default',
   'startup.unpin': 'Remove default',
   'startup.pinHint':
-    'Both launchers share one default. Without one, they use a separate demo, created read-only.',
-  'startup.pinned': 'Both browser and Antigravity launch this project by default.',
+    'Both launchers share this default, saved immediately. Without one, they use a separate demo, created read-only.',
+  'startup.pinned':
+    'Both launchers open this project by default. Removing the default takes effect immediately.',
   'startup.reset':
     'Changing this policy revokes existing tokens, pairing codes and pending authorizations. Clients must pair again once. Running jobs are not stopped.',
   'startup.save': 'Save startup settings',
@@ -74,9 +88,11 @@ export const en = {
   'startup.temporary': 'This process only',
   'startup.loopback': 'Loopback only. Gemini Web needs a reachable HTTPS endpoint and initial pairing.',
   'startup.login': 'Uses the selected browser’s sign-in. Browser sign-in is not MCP authorization.',
-  'startup.valid': '{count} valid grant(s). First expiry: {date}',
-  'startup.last': 'Last MCP request: {date}',
-  'startup.wait': 'Waiting for a client request or token refresh',
+  'startup.policy': 'Reconnection',
+  'startup.valid': 'Active grants',
+  'startup.expiry': 'First expiry',
+  'startup.last': 'Last MCP request',
+  'startup.wait': 'No requests yet',
   'connection.received': 'MCP request received',
   'connection.restored': 'Grant restored, awaiting request',
   'connection.ready': 'Authorized, awaiting request',
@@ -116,13 +132,29 @@ export const en = {
   'error.grantStore': 'Cannot save MCP grants',
   'error.grantLimit': 'Authorization unavailable',
   pairingCode: 'One-time pairing code',
+  mcpHint:
+    'MCP lets authorized clients use project tools. Signing in to Gemini does not connect it to Orbit.',
+  stdioHint: 'Your local client starts Orbit directly. No URL or token is needed. Review requests here.',
+  endpointHint:
+    'Enter this URL in the client’s MCP settings. Never share the console link from your browser’s address bar.',
+  connectionDetails: 'Project and session details',
+  endpoint: 'MCP URL',
+  connectionMethods: 'Connection methods',
+  connectionManagement: 'Manage connections',
+  sessionList: 'Current sessions',
+  needsHttps: 'Requires HTTPS',
+  configFile: 'Configuration file',
+  pairHint:
+    'Use this only on the Orbit consent page you requested. Check the domain and callback first. The code expires in 5 minutes and replaces the previous one.',
+  tokenHint: 'Use as a Bearer token in a trusted local client’s settings. Never paste it in a chat.',
   keepPrivate: 'Keep private · expires ',
   proxyWarning: 'Only proxy MCP and OAuth. Never publish the console or preview ports.',
   pair: 'Pair',
-  loopbackToken: 'Loopback only · 8 hours.',
+  loopbackToken:
+    'Create an access token for an MCP client on this computer. Valid for up to 8 hours, not for Gemini Web.',
   createToken: 'Create token',
-  revokeConnections: 'Revoke connections',
-  revokeHint: 'Also forgets saved grants. Cancels pending requests, not running processes.',
+  revokeHint:
+    'Invalidates tokens, pairing codes and saved grants for this project. Disables the read-only panel and cancels pending reviews and handoffs for the affected clients. Running processes will continue.',
   revokeAll: 'Revoke all',
   confirmRevoke: 'Revoke all?',
   confirm: 'Confirm',
@@ -133,6 +165,8 @@ export const en = {
   restoreWarning: 'Newer changes block restore. Only these files will be restored after approval.',
   refresh: 'Refresh',
   sessionTarget: 'Permission and handoff target session',
+  sessionHint:
+    'Select a client before changing temporary permissions or handing off a conversation. Local Console is for tasks you start here.',
   connected: 'Connected',
   offline: 'Offline',
   trusted: 'Trusted',
@@ -141,6 +175,10 @@ export const en = {
   trustWarning:
     'Selected presets may automatically run project code and dependencies as your local user outside isolation. Only trust audited projects. This replaces the project trust list.',
   keepTrust: 'Keep existing trust',
+  keepTrustHint:
+    'Changing only the mode keeps the existing trust list. Untrusted commands still require approval.',
+  trustHint:
+    'Check commands, arguments and input files. Turbo can run trusted commands automatically outside the sandbox.',
   cancel: 'Cancel',
   apply: 'Apply',
   system: 'System',
@@ -153,18 +191,23 @@ export const en = {
   verifiedIsolation: 'Verified process isolation.',
   modeHint:
     'Request Review asks for each unsandboxed command. Auto defaults to isolation. Turbo only runs trusted project commands.',
-  projectTrust: 'Commands and project trust',
+  commandPolicy: 'Command execution',
+  projectTrust: 'Project trust',
   reviewTrust: 'Review trusted commands',
   revokeTrust: 'Revoke trust',
   exceptions: 'Command exceptions',
   exceptionsHint:
     'Matches configured names and fixed arguments. Deny > Ask > Allow. Rules cannot grant trust or skip independent review.',
   sourcesHint: 'Connect App, IDE, CLI logs or import a text copy.',
-  manageSources: 'Manage sources',
+  conversationActions: 'Manage conversation',
+  conversationActionsHint:
+    'Renaming, pinning and archiving only affect this local list, not the original conversation.',
   workbench: 'Workbench',
   display: 'Display',
+  maintenance: 'Maintenance',
   theme: 'Theme',
   doctor: 'Doctor',
+  doctorHint: 'Check configuration, ports and runtime dependencies without modifying the project.',
   checking: 'Checking…',
   historyOnly: 'History only. Switching conversations does not restore files.',
   copyTitle: 'Copy title',
