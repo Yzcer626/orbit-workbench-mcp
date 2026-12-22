@@ -1,4 +1,4 @@
-import { t, el, button, row, pill, stack, hint, field, flex } from './shared.js';
+import { t, el, button, row, pill, stack, hint, field, flex, group } from './shared.js';
 
 export function launcher(ctx) {
   const { status, options } = ctx.data.startup;
@@ -19,11 +19,19 @@ export function launcher(ctx) {
     'link',
   );
   start.disabled = status === 'opening';
-  const failed = !['idle', 'opening', 'app', 'opened', 'reused', 'busy'].includes(status);
+  const failed = !['idle', 'opening', 'app', 'opened', 'reused', 'busy', 'browser', 'consoleOnly'].includes(
+    status,
+  );
   return row(
-    'Antigravity App',
-    t.value('launch', status),
+    t('geminiWeb'),
+    status === 'idle' ? t('startup.login') : t.value('launch', status),
     failed && options.openGemini && ctx.copy('https://gemini.google.com/app', t('startup.copy')),
+    button(
+      t('startup.browser'),
+      () => window.open('https://gemini.google.com/app', '_blank', 'noopener,noreferrer'),
+      'outline',
+      'link',
+    ),
     start,
   );
 }
@@ -47,9 +55,8 @@ export function connection(ctx) {
           lastRequest ? t('startup.last', { date: date(lastRequest) }) : t('startup.wait'),
         ].join(' · '),
       ),
-    !ctx.data.remote && el('small', 'warn', t('startup.loopback')),
     launcher(ctx),
-    hint(t('startup.login')),
+    !ctx.data.remote && el('small', 'warn', t('startup.loopback')),
   );
 }
 export function startupSettings(ctx) {
@@ -87,7 +94,7 @@ export function startupSettings(ctx) {
   return stack(
     el('h2', '', t('startup.title')),
     row(
-      'Orbit-Gemini.cmd',
+      t('startup.default'),
       t(pinned ? 'startup.pinned' : 'startup.pinHint'),
       button(
         t(pinned ? 'startup.unpin' : 'startup.pin'),
@@ -99,12 +106,13 @@ export function startupSettings(ctx) {
       ),
     ),
     toggle('reconnect'),
-    toggle('autoOpen'),
     toggle('openGemini'),
-    toggle('reuseTab'),
-    field(t('startup.project'), project),
-    hint(t('startup.projectHint')),
-    !installed && el('small', 'warn', t('launch.missing')),
+    group('Antigravity App', [
+      !installed && el('small', 'warn', t('launch.missing')),
+      toggle('reuseTab'),
+      field(t('startup.project'), project),
+      hint(t('startup.projectHint')),
+    ]),
     flex(
       button(t('startup.save'), save, 'primary'),
       button(t('connect'), () => ctx.go('connect'), 'outline', 'connect'),

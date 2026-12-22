@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import { createInterface } from 'node:readline/promises';
-import { load, save, ensure, hash } from './common.mjs';
+import { load, save, ensure, hash, lockWorkspace } from './common.mjs';
 import { base, home, init, configure } from './config.mjs';
 import { TerminalSandbox } from './sandbox.mjs';
 import { installed, pinProfile } from './startup.mjs';
@@ -13,14 +13,27 @@ import { translator } from '../ui/i18n.js';
 
 export const profile = (root) => path.join(home, 'profiles', hash(root).slice(0, 24) + '.json');
 export const geminiConfig = path.join(home, 'gemini-demo.json');
-export function geminiDemo() {
-  if (!fs.existsSync(geminiConfig)) {
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    const dir = fs.mkdtempSync(path.join(home, 'gemini-playground-'));
-    fs.cpSync(path.join(base, 'demo'), dir, { recursive: true });
-    init(dir, geminiConfig, true, true);
+export async function prepareProfile(root) {
+  const file = root ? profile(root) : geminiConfig;
+  const lock = await lockWorkspace(file, 5000);
+  try {
+    if (fs.existsSync(file)) return file;
+    // Select ports once, never move an existing profile or its OAuth endpoint.
+    let adminPort = 4317;
+    while (!(await portAvailable(adminPort)) || !(await portAvailable(adminPort + 1))) {
+      adminPort += 4; // Leave the demo preview (4320) alone.
+      ensure(adminPort < 4500, 'No available loopback ports');
+    }
+    const demo = !root;
+    if (demo) {
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      root = fs.mkdtempSync(path.join(home, 'gemini-playground-'));
+      fs.cpSync(path.join(base, 'demo'), root, { recursive: true });
+    }
+    return init(root, file, { demo, readOnly: true, adminPort, mcpPort: adminPort + 1 });
+  } finally {
+    lock.close();
   }
-  return geminiConfig;
 }
 export async function portAvailable(port) {
   return new Promise((resolve) => {
@@ -95,8 +108,7 @@ export async function setup(target) {
   try {
     const rawPath = target || (await ask(t('cli.projectPath')));
     const root = rawPath ? fs.realpathSync.native(path.resolve(rawPath.replace(/^"|"$/g, ''))) : null;
-    const file = root ? profile(root) : geminiDemo();
-    if (!fs.existsSync(file)) init(root, file, false, true);
+    const file = await prepareProfile(root);
     const raw = load(file);
     ensure(!root || root === raw.root, 'Project mismatch');
     console.log(`Orbit · ${raw.root}\n${file}`);
@@ -130,7 +142,8 @@ export async function setup(target) {
       save(project, { ...load(project, {}), mode: mode === 'inherit' ? null : mode, trust: {} });
       save(file, raw);
       if ((await ask(t('cli.pin'), 'no')) === 'YES') pinProfile(cfg, true);
-      console.log(t('cli.saved'), root ? 'Orbit.cmd <project>' : 'npm run gemini');
+      console.log(t('cli.saved'));
+      for (const mode of ['browser', 'antigravity']) console.log(`  npm run ${mode} -- --config "${file}"`);
     }
   } finally {
     rl.close();

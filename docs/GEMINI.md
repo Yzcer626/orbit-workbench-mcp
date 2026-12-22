@@ -1,19 +1,14 @@
 # 接入 Gemini 网页版
 
-请先运行演示并确认本机控制台能正常审批。**GitHub 发布的是代码，不是你的 MCP 服务**。Gemini 云端不能直接访问 `127.0.0.1`；需要一个你控制的公网 HTTPS 域名和支持自定义应用的账号。是否开放、菜单名称和使用限制以 Google 账号页面为准。
+先用 **`Orbit-Browser.cmd`（`npm run browser`）或 `Orbit-Antigravity.cmd`（`npm run antigravity`）** 打开工作台。两个入口的 MCP 配置相同，可在「设置 → 一键启动与重连」固定项目。浏览器登录与 Orbit 授权相互独立。详见 [启动和重连](V2.1.md)。
 
-**2.1 一键启动**：配好下面的入口后，可用 `npm run launch -- --config <配置路径>`，在控制台「设置 → 一键启动与重连」固定当前项目。以后双击 `Orbit-Gemini.cmd` 即可。内置浏览器的 Google 登录与 Orbit 的 OAuth 授权相互独立。详情见 [启动和重连](V2.1.md)。
+**仅需本机控制台时，到这里即可。** 若要让 Gemini 云端调用 Orbit，不能直接填写 `127.0.0.1` 或 GitHub 仓库地址。需要自己控制的公网 HTTPS 域名和支持自定义应用的账号。是否开放、菜单名称和使用限制以账号页面为准。
 
-## 1. 准备独立配置
+## 1. 为现有项目设置 HTTPS 源
 
-在仓库目录执行（示例路径请替换）：
+先停止对应服务。在仓库目录运行 `npm run setup`，路径留空配置默认演示副本，或直接用 `npm run setup -- "D:\Projects\my-app"` 配置指定项目。核对预设、权限和实际 MCP 端口，填写你控制的 HTTPS 源并确认保存。建议先保留只读和禁止推送，初次试连后再按需允许写入。**保存配置不会自动开通公网。**
 
-```powershell
-node src/cli.mjs init "D:\Projects\my-app" --config "$env:LOCALAPPDATA\OrbitWorkbench\gemini.json"
-notepad "$env:LOCALAPPDATA\OrbitWorkbench\gemini.json"
-```
-
-保留配置中的 `root` 等字段，更新以下字段。建议第一次只读联调；完成后再按需设置 `readOnly: false` 并重启。`publicOrigin` 必须是精确 HTTPS 源，不能包含 `/mcp`、路径、末尾 `/` 或查询参数。
+已有自定义配置的用户也可以直接在本机修改对应 JSON 文件。保留 `root` 等字段，按需更新以下字段。`publicOrigin` 必须是精确 HTTPS 源，不能包含 `/mcp`、路径、末尾 `/` 或查询参数。
 
 ```json
 {
@@ -24,15 +19,11 @@ notepad "$env:LOCALAPPDATA\OrbitWorkbench\gemini.json"
 }
 ```
 
-```powershell
-node src/cli.mjs launch --config "$env:LOCALAPPDATA\OrbitWorkbench\gemini.json"
-```
-
-只想先用示例？运行 `npm run gemini`，首次自动在独立副本生成只读 `gemini-demo.json`。使用 `npm run setup`（项目路径留空）配置其 HTTPS 源，重启仍使用 `npm run gemini`。请勿并行启动占用相同端口的两个实例。
+选择原来的任一入口重新启动相同项目。自定义配置在命令后加 `-- --config "D:\profiles\gemini.json"`。在控制台「连接客户端」核对地址。
 
 ## 2. 只代理 MCP 端口
 
-将**独立 HTTPS 子域名的根路径**反向代理至 `http://127.0.0.1:4318`。须转发 `Authorization`、`Accept`、`Content-Type`、MCP 协议头、请求方法和完整路径。代理上游 Host 应为配置的域名，或者 `127.0.0.1:4318`。不要在 OAuth 路由前插入网页登录、验证码或缓存。**不要转发 4317、开发服务器端口或文件系统**。
+将**独立 HTTPS 子域名的根路径**反向代理至本机 MCP 端口（示例 `http://127.0.0.1:4318`，端口以实际配置为准）。须转发 `Authorization`、`Accept`、`Content-Type`、MCP 协议头、请求方法和完整路径。代理上游 Host 应为配置的域名，或者 `127.0.0.1:4318`（按实际端口替换）。不要在 OAuth 路由前插入网页登录、验证码或缓存。**不要转发控制台端口（默认 4317）、开发服务器端口或文件系统**。
 
 例如，已有 HTTPS 反向代理时，Caddy 可配置为：
 
@@ -57,7 +48,7 @@ curl.exe -i -X POST https://your-mcp.example.org/mcp
 
 ## 3. 在 Gemini 配对
 
-1. 本机浏览器打开终端给出的 **本机控制台私密链接**，点击「连接客户端」。
+1. 在自动打开的本机控制台中点击「连接客户端」，复制 **Orbit MCP 地址**，不要复制浏览器地址栏的控制台私密链接。
 2. 按 [Google 的开发者模式指南](https://developers.google.com/connected-apps/mcp/dev-mode/usage) 在 Gemini 网页版启用 Gemini Apps Developer Mode，添加自定义 MCP 应用。填入 `https://your-mcp.example.org/mcp`，选择动态客户端注册（DCR），不要填写 GitHub、Google 或其他服务的凭据。
 3. 仅在**你刚发起**的连接中，核对浏览器地址为自己的域名、回调为 Google 官方地址。在本机工作台生成一次性配对码，5 分钟内把它输入 Orbit 的授权页。不要发给 Gemini 聊天窗口或他人。
 4. 保存应用，先让 Gemini 调用 `project_info` 和 `list_files`。需要写入时关闭只读模式，重启后重新连接。审批可在本机「变更与审批」查看。远程客户端不能自行批准。

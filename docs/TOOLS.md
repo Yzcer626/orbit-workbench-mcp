@@ -2,11 +2,11 @@
 
 ## 本地客户端
 
-在本机使用 MCP Streamable HTTP 时，启动 `npm run work -- "D:\Projects\app"`，从控制台生成临时令牌并将其放进客户端的安全凭据存储。不要将令牌写入仓库。以 HTTP 为传输时服务端使用单个 `/mcp` 端点；`GET` 不提供独立事件流，已认证的 `GET` 返回 405 属于预期行为。
+在本机使用 MCP Streamable HTTP 时，启动 `npm run browser -- "D:\Projects\app"` 或对应的 Antigravity 入口，从控制台生成临时令牌并将其放进客户端的安全凭据存储。不要将令牌写入仓库。以 HTTP 为传输时服务端使用单个 `/mcp` 端点；`GET` 不提供独立事件流，已认证的 `GET` 返回 405 属于预期行为。
 
 启用 [2.1 自动重连](V2.1.md) 后，原客户端可在本机令牌的 8 小时有效期内跨服务重启继续请求；不自动签发新的本机令牌。启动、桌面操作和重连设置不是 MCP 工具。
 
-如果客户端支持 stdio，可以直接使用下面的结构（不同客户端的外层配置字段可能不同）。安装依赖后，先按 README 执行 `init`，或者用 `--config` 指定独立配置。请将路径改为自己的路径。
+如果客户端支持 stdio，可以直接使用下面的结构（不同客户端的外层配置字段可能不同）。安装依赖后，先执行 `node src/cli.mjs init "D:\Projects\app"`，或者用 `--config` 指定已有独立配置。请将路径改为自己的路径。
 
 ```json
 {
@@ -23,7 +23,7 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 
 ## 本机命令与浏览器配置
 
-创建配置时会自动检测常见 npm scripts（`test`、`build`、`dev`、`start`、`preview`、`typecheck`、`lint`）并提供安装依赖命令。安装默认不执行生命周期脚本，部分项目可能需要手动安装。首次生成之后，新增的命令需要手动加入配置。配置目录默认为 `%LOCALAPPDATA%\OrbitWorkbench` 或 `~/.local/share/OrbitWorkbench`，可通过环境变量 `ORBIT_HOME` 指定独立、非项目内的目录。`work` 保存到 `profiles/`，`init` 默认写入 `config.json`。
+创建配置时会自动检测常见 npm scripts（`test`、`build`、`dev`、`start`、`preview`、`typecheck`、`lint`）并提供安装依赖命令。安装默认不执行生命周期脚本，部分项目可能需要手动安装。首次生成之后，新增的命令需要手动加入配置。配置目录默认为 `%LOCALAPPDATA%\OrbitWorkbench` 或 `~/.local/share/OrbitWorkbench`，可通过环境变量 `ORBIT_HOME` 指定独立、非项目内的目录。两个启动入口指定项目目录时都保存到 `profiles/`，`init` 默认写入 `config.json`。
 
 示例：为 Python 和 Node 项目添加组合验证。路径仅供参考，请用本机实际存在的绝对可执行路径，不要把任何凭据放进命令行。浏览器只访问 `browserOrigins` 中声明的本地 HTTP 源，配置中不要加尾部斜杠。
 

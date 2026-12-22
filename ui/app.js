@@ -21,11 +21,23 @@ import { settings, choose } from './settings.js';
 import { connection, launcher } from './startup.js';
 import { conversations } from './conversations.js';
 const $ = (id) => document.getElementById(id);
-const key = location.hash.slice(1) || sessionStorage.getItem('orbit');
-if (key) {
-  sessionStorage.setItem('orbit', key);
-  history.replaceState(null, '', location.pathname);
+const fragment = location.hash.slice(1);
+if (fragment) history.replaceState(null, '', location.pathname);
+let key = fragment || sessionStorage.getItem('orbit');
+if (fragment.startsWith('open=')) {
+  key = null;
+  try {
+    const res = await fetch('/console/session', {
+      method: 'POST',
+      headers: { 'x-orbit-ticket': fragment.slice(5) },
+      redirect: 'error',
+    });
+    if (res.ok) key = (await res.json()).key;
+  } catch {
+    /* Normal offline message below. */
+  }
 }
+if (key) sessionStorage.setItem('orbit', key);
 setLocale(localStorage.getItem('lang'));
 document.documentElement.dataset.theme = localStorage.getItem('theme') || 'system';
 const tabs = [
@@ -70,6 +82,7 @@ const ctx = {
   refresh,
   split,
   copy,
+  stopOrbit,
   diff,
   get data() {
     return state;
@@ -122,6 +135,29 @@ function dialog(title, ...nodes) {
 }
 function close() {
   $('dialog').close();
+}
+function stopOrbit() {
+  dialog(
+    t('startup.stop'),
+    hint(t('startup.stopHint')),
+    flex(
+      button(
+        t('confirm'),
+        async () => {
+          await api('stop', {});
+          clearInterval(poll);
+          clearTimeout(toastTimer);
+          serial++;
+          sessionStorage.removeItem('orbit');
+          $('dialog').onclose = null;
+          close();
+          document.body.replaceChildren(empty(t('cli.stopRequested')));
+        },
+        'outline danger',
+      ),
+      button(t('cancel'), close),
+    ),
+  );
 }
 $('close').onclick = close;
 $('dialog').onclose = () => $('detail').replaceChildren();
@@ -215,6 +251,7 @@ function dashboard() {
       button(t('connectAction'), () => go('connect'), 'outline', 'connect'),
     ),
     state.startup && launcher(ctx),
+    state.startup && !state.remote && el('small', 'warn', t('startup.loopback')),
     row(
       t('localPermissions'),
       t.message(p.reason) ||
@@ -385,6 +422,7 @@ function connect() {
       'Orbit MCP',
       state.stdio ? 'stdio' : state.endpoint,
       pill(state.readOnly ? t('readOnly') : t('localPermissions')),
+      !state.stdio && copy(state.endpoint),
     ),
     hint(state.root + ' · ' + state.projectId),
     pre(state.filename),
@@ -650,4 +688,4 @@ function buildNavigation() {
 // A new browser may not yet know the preference stored by another console.
 $('live').textContent = localStorage.getItem('lang') ? t('connecting') : '…';
 await refresh(true);
-setInterval(() => refresh(), 2400);
+const poll = setInterval(() => refresh(), 2400);

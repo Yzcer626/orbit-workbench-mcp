@@ -8,7 +8,7 @@ import { defaultConfig, demoConfig, getConfig, home, init } from './config.mjs';
 import { Workbench } from './workbench.mjs';
 import { serve } from './http.mjs';
 import { buildMcp } from './mcp.mjs';
-import { profile, setup, geminiDemo, diagnostics } from './system.mjs';
+import { profile, setup, prepareProfile, geminiConfig, diagnostics } from './system.mjs';
 import { pinnedProfile, runningProfile } from './startup.mjs';
 import { atomic, ensure, errorText, pause } from './common.mjs';
 import { preferredLocale } from './preferences.mjs';
@@ -24,10 +24,7 @@ function currentConsole() {
         .filter(Boolean)
     : [];
   ensure(ports.length, 'No running Orbit console.');
-  ensure(
-    ports.length === 1,
-    'Multiple console links. Specify the project directory or --config to stop only that instance.',
-  );
+  ensure(ports.length === 1, 'Multiple console links. Specify a project directory or --config.');
   return { adminPort: Number(ports[0]), admin: 'http://127.0.0.1:' + ports[0] };
 }
 function reportConnection(connection, remote) {
@@ -39,71 +36,82 @@ function reportConnection(connection, remote) {
   );
   if (!remote) console.log('  ' + t('startup.loopback'));
 }
-async function reuse(cfg, link, headless) {
+function reportLaunch({ consoleOpened, status }) {
+  if (!consoleOpened) console.warn('  ' + t('cli.consoleFailed'));
+  console.log('  ' + t.value('launch', status));
+}
+async function reuse(cfg, link, mode) {
   const running = await runningProfile(cfg, link);
   if (!running) return false;
   const { url, headers, state } = running;
   console.log(t('cli.reused'), cfg.root);
   console.log('  ' + t('console') + '    ' + url.href);
   reportConnection(state.connection, !!cfg.publicOrigin);
-  if (!headless) {
+  if (mode) {
     const opened = await fetch(cfg.admin + '/api/launch', {
-      headers,
+      headers: { ...headers, 'content-type': 'application/json' },
       method: 'POST',
+      body: JSON.stringify({ mode }),
       redirect: 'error',
-      signal: AbortSignal.timeout(75000),
+      signal: AbortSignal.timeout(85000),
     });
     ensure(opened.ok, 'Cannot verify this workbench');
-    console.log('  Antigravity · ' + t.value('launch', (await opened.json()).status));
+    reportLaunch(await opened.json());
   }
   return true;
 }
 async function main() {
   const {
     values,
-    positionals: [command = 'help', target],
+    positionals: [command = 'help', target, ...extra],
   } = parseArgs({
-    options: { config: { type: 'string' }, headless: { type: 'boolean' } },
+    options: {
+      config: { type: 'string' },
+      headless: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+    },
     allowPositionals: true,
   });
+  const oneClick = ['browser', 'antigravity'].includes(command);
+  const mode = oneClick && !values.headless ? command : null;
+  if (
+    values.help ||
+    (!oneClick && !['hook', 'init', 'setup', 'stop', 'stdio', 'console', 'doctor'].includes(command))
+  ) {
+    console.log('npm run browser      [-- [project | --config <file>] [--headless]]');
+    console.log('npm run antigravity  [-- [project | --config <file>] [--headless]]');
+    if (!values.help && command !== 'help') process.exitCode = 1;
+    return;
+  }
   let filename = values.config ? path.resolve(values.config) : defaultConfig;
   if (command === 'hook') return hookInput(getConfig(filename), target);
   if (command === 'setup') return setup(target);
-  if (command === 'gemini') filename = geminiDemo();
-  const oneClick = command === 'launch';
-  let pinned;
-  if (oneClick && !values.config && !target) {
-    pinned = pinnedProfile(home);
-    filename = pinned?.filename || geminiDemo();
-  }
-  if (command === 'work' || (target && ['doctor', 'stop', 'console', 'launch'].includes(command))) {
-    ensure(target && !values.config, 'Pass a project directory to work (without --config)');
-    const root = fs.realpathSync.native(path.resolve(target));
-    filename = profile(root);
-    if ((command === 'work' || oneClick) && !fs.existsSync(filename)) init(root, filename, false, oneClick);
-  }
   if (command === 'init') {
     ensure(target, 'Pass a project directory to init');
     console.log(t('cli.created'), init(path.resolve(target), filename));
     return;
   }
-  if (
-    !['work', 'launch', 'gemini', 'stop', 'demo', 'serve', 'stdio', 'console', 'doctor'].includes(command)
-  ) {
-    console.log(
-      'node src/cli.mjs init <project> | work <project> | launch [project] [--headless] | demo | gemini | setup | serve | stdio | stop | doctor | console [--config <file>]',
-    );
-    return;
+  const stdio = command === 'stdio';
+  ensure(
+    !extra.length && !(target && (values.config || stdio)),
+    'Specify one project directory or --config, not both.',
+  );
+  let pinned, root;
+  if (target) {
+    root = fs.realpathSync.native(path.resolve(target));
+    filename = oneClick ? await prepareProfile(root) : profile(root);
+  } else if (!values.config && (oneClick || command === 'doctor')) {
+    pinned = pinnedProfile(home);
+    filename = pinned?.filename || (await prepareProfile());
+  } else if (stdio && !values.config && !fs.existsSync(defaultConfig)) {
+    filename = demoConfig;
   }
-  const isDemo =
-    command === 'demo' || (filename === defaultConfig && !values.config && !fs.existsSync(defaultConfig));
   const cfg =
-    command === 'stop' && !target && !values.config
+    ['stop', 'console'].includes(command) && !target && !values.config
       ? currentConsole()
-      : getConfig(isDemo ? demoConfig : filename);
+      : getConfig(filename);
   if (pinned) ensure(cfg.projectId === pinned.projectId, 'Invalid launch profile');
-  if (command === 'work' || (oneClick && target))
-    ensure(cfg.root === fs.realpathSync.native(path.resolve(target)), 'Profile directory mismatch');
+  if (root) ensure(cfg.root === root, 'Profile directory mismatch');
   const link = path.join(home, `console-${cfg.adminPort}.txt`);
   if (command === 'console') {
     ensure(fs.existsSync(link), 'No running workbench. Start it first.');
@@ -129,8 +137,7 @@ async function main() {
     console.log(t('cli.stopRequested'));
     return;
   }
-  const stdio = command === 'stdio';
-  if (oneClick && (await reuse(cfg, link, values.headless))) return;
+  if (oneClick && (await reuse(cfg, link, mode))) return;
   const w = new Workbench(cfg);
   let service;
   try {
@@ -140,7 +147,7 @@ async function main() {
       await w.close();
       for (let i = 0; i < 12; i++) {
         await pause(150);
-        if (await reuse(cfg, link, values.headless)) return;
+        if (await reuse(cfg, link, mode)) return;
       }
     }
     throw error;
@@ -176,7 +183,7 @@ async function main() {
     console.log(
       [
         '',
-        '  ORBIT 2.1  /  ' + t(isDemo ? 'cli.playground' : 'workspace'),
+        '  ORBIT 2.1  /  ' + t(filename === geminiConfig ? 'cli.playground' : 'workspace'),
         '  ' + t('field.project') + '    ' + cfg.root,
         '  ' +
           t('field.mode') +
@@ -195,10 +202,7 @@ async function main() {
       ].join('\n'),
     );
     reportConnection(service.auth.status(), !!cfg.publicOrigin);
-    if (!values.headless && (oneClick || service.startup.options.autoOpen)) {
-      const { status } = await service.startup.open();
-      console.log('  Antigravity · ' + t.value('launch', status));
-    }
+    if (mode) reportLaunch(await service.startup.launch(mode));
   }
 }
 main().catch((err) => {

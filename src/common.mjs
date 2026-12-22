@@ -1,6 +1,8 @@
 import { randomUUID, createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
+import { once } from 'node:events';
 
 export const uid = () => randomUUID();
 export const token = () => randomBytes(32).toString('base64url');
@@ -67,4 +69,30 @@ export function trimmedEnv() {
     NO_COLOR: '1',
     GIT_TERMINAL_PROMPT: '0',
   };
+}
+
+// Kernel-owned IPC lock. Services fail fast; short-lived first-run tasks can wait.
+export async function lockWorkspace(root, waitMs = 0) {
+  const name = 'orbit-workbench-' + hash(process.platform === 'win32' ? root.toLowerCase() : root);
+  const endpoint =
+    process.platform === 'win32'
+      ? '\\\\.\\pipe\\' + name
+      : process.platform === 'linux'
+        ? '\0' + name
+        : path.join('/tmp', name);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const server = net.createServer((socket) => socket.destroy());
+    try {
+      await once(server.listen(endpoint), 'listening');
+      return server;
+    } catch (cause) {
+      if (cause.code !== 'EADDRINUSE' || Date.now() >= deadline)
+        throw Object.assign(
+          new Error('This workspace already has an Orbit service or the lock is unavailable.', { cause }),
+          { code: 'ORBIT_WORKSPACE_BUSY' },
+        );
+      await pause(200);
+    }
+  }
 }

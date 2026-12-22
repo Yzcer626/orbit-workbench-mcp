@@ -182,6 +182,7 @@ export async function settings(ctx) {
         },
         'outline',
       ),
+      ctx.data.startup && button(t('startup.stop'), ctx.stopOrbit, 'outline danger'),
     ),
   );
 }

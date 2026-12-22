@@ -5,11 +5,116 @@ import { promisify } from 'node:util';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
 import { fixture } from './fixture.mjs';
 import { base } from '../src/config.mjs';
 import { load, save, pause } from '../src/common.mjs';
 
 const run = promisify(execFile);
+test('the two shortcuts and npm commands bootstrap the same installation, never the target project', async (t) => {
+  const { root, folder } = await fixture(t);
+  const repo = path.join(folder, 'Orbit checkout');
+  const scripts = load(path.join(base, 'package.json')).scripts;
+  const shortcuts = fs
+    .readdirSync(base)
+    .filter((name) => name.endsWith('.cmd'))
+    .sort();
+  assert.deepEqual(shortcuts, ['Orbit-Antigravity.cmd', 'Orbit-Browser.cmd']);
+  for (const name of shortcuts) {
+    const mode = name.slice(6, -4).toLowerCase();
+    assert.ok(fs.readFileSync(path.join(base, name), 'utf8').includes(`bootstrap.mjs" ${mode} %*`));
+    assert.equal(scripts[mode], `node scripts/bootstrap.mjs ${mode}`);
+  }
+  for (const dir of ['scripts', 'src']) fs.mkdirSync(path.join(repo, dir), { recursive: true });
+  for (const file of ['scripts/bootstrap.mjs', 'src/common.mjs'])
+    fs.copyFileSync(path.join(base, file), path.join(repo, file));
+  fs.writeFileSync(path.join(repo, 'src/cli.mjs'), 'console.log(JSON.stringify(process.argv.slice(2)))');
+  save(path.join(repo, 'package-lock.json'), {
+    packages: {
+      '': {},
+      'node_modules/example': { version: '1' },
+      'node_modules/dev': { dev: true, version: '1' },
+    },
+  });
+  // Stand in for npm without a registry, cached packages or lifecycle scripts.
+  const npm = path.join(repo, 'npm-cli.js');
+  fs.writeFileSync(
+    npm,
+    `
+    const fs = require('node:fs');
+    fs.appendFileSync('installs.txt', JSON.stringify(process.argv.slice(2)) + '\\n');
+    fs.mkdirSync('node_modules/example', { recursive: true });
+    fs.writeFileSync('node_modules/example/package.json', JSON.stringify({version:'1'}));
+  `,
+  );
+  const start = (mode) =>
+    run(process.execPath, [path.join(repo, 'scripts/bootstrap.mjs'), mode, root], {
+      cwd: root,
+      env: { ...process.env, npm_execpath: npm },
+      windowsHide: true,
+      timeout: 15000,
+    });
+  const results = await Promise.all([start('browser'), start('antigravity')]);
+  for (const [i, mode] of ['browser', 'antigravity'].entries())
+    assert.ok(results[i].stdout.trim().endsWith(JSON.stringify([mode, root])));
+  await start('browser');
+  const args = JSON.parse(fs.readFileSync(path.join(repo, 'installs.txt'), 'utf8'));
+  assert.equal(args[0], 'ci');
+  assert.ok(args.includes('--ignore-scripts'));
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('a new project skips occupied defaults, stays read-only and works with either launcher', async (t) => {
+  const { storage, folder } = await fixture(t);
+  const root = path.join(folder, '项目 with spaces');
+  fs.mkdirSync(root);
+  const blocker = net.createServer();
+  blocker.listen(4317, '127.0.0.1');
+  try {
+    await once(blocker, 'listening');
+    t.after(() => blocker.close());
+  } catch (err) {
+    if (!['EADDRINUSE', 'EACCES'].includes(err.code)) throw err;
+  }
+  const options = {
+    cwd: base,
+    windowsHide: true,
+    env: { ...process.env, ORBIT_HOME: storage },
+    timeout: 30000,
+  };
+  const child = spawn(process.execPath, ['scripts/bootstrap.mjs', 'antigravity', '--headless', root], {
+    ...options,
+    stdio: 'ignore',
+  });
+  const exited = once(child, 'exit');
+  try {
+    const find = () => fs.readdirSync(storage).find((name) => name.startsWith('console-'));
+    for (let i = 0; i < 200 && !find() && child.exitCode === null; i++) await pause(50);
+    assert.ok(find());
+    const profiles = path.join(storage, 'profiles');
+    const file = path.join(profiles, fs.readdirSync(profiles)[0]);
+    const cfg = load(file);
+    assert.equal(cfg.root, root);
+    assert.equal(cfg.readOnly, true);
+    assert.equal(cfg.publicOrigin, '');
+    assert.equal(cfg.allowPush, false);
+    assert.notEqual(cfg.adminPort, 4317);
+    assert.equal(find(), `console-${cfg.adminPort}.txt`);
+    const second = await run(
+      process.execPath,
+      ['scripts/bootstrap.mjs', 'browser', '--headless', root],
+      options,
+    );
+    assert.match(second.stdout, /已复用运行中的 Orbit/);
+    assert.deepEqual(load(file), cfg);
+    assert.deepEqual(fs.readdirSync(root), []);
+    await run(process.execPath, ['src/cli.mjs', 'stop', root], options);
+    assert.equal((await exited)[0], 0);
+  } finally {
+    if (child.exitCode === null) child.kill();
+  }
+});
+
 test('isolated Gemini demo defaults to read only, doctor and panel builder expose no credentials; stop targets the private service', async (t) => {
   const { storage, cfg } = await fixture(t);
   const options = {
@@ -24,20 +129,33 @@ test('isolated Gemini demo defaults to read only, doctor and panel builder expos
   const manifest = load(path.join(storage, 'plugins', 'orbit-workbench', 'mcp_config.json'));
   assert.equal(manifest.mcpServers.panel.command, process.execPath);
   // Use an isolated ORBIT_HOME. Prepare the offline demo without listening on default ports.
-  await node('--input-type=module', '-e', "import {geminiDemo} from './src/system.mjs'; geminiDemo()");
+  const prepare = () =>
+    node(
+      '--input-type=module',
+      '-e',
+      "import {prepareProfile} from './src/system.mjs'; await prepareProfile()",
+    );
+  await Promise.all([prepare(), prepare()]);
+  assert.equal(fs.readdirSync(storage).filter((name) => name.startsWith('gemini-playground-')).length, 1);
   const file = path.join(storage, 'gemini-demo.json');
   const config = load(file);
   assert.equal(config.publicOrigin, '');
   assert.equal(config.readOnly, true);
   assert.equal(config.allowPush, false);
   save(file, { ...config, adminPort: cfg.adminPort, mcpPort: cfg.mcpPort });
-  const child = spawn(process.execPath, ['src/cli.mjs', 'gemini'], { ...options, stdio: 'ignore' });
+  const child = spawn(process.execPath, ['scripts/bootstrap.mjs', 'browser', '--headless'], {
+    ...options,
+    stdio: 'ignore',
+  });
   const exited = once(child, 'exit');
   const link = path.join(storage, `console-${cfg.adminPort}.txt`);
   try {
     for (let i = 0; i < 200 && !fs.existsSync(link); i++) await pause(40);
     assert.ok(fs.existsSync(link));
     const secret = new URL(fs.readFileSync(link, 'utf8')).hash.slice(1);
+    const again = await node('scripts/bootstrap.mjs', 'antigravity', '--headless');
+    assert.match(again.stdout, /已复用运行中的 Orbit/);
+    assert.equal((await cli('console')).stdout.trim(), fs.readFileSync(link, 'utf8'));
     const out = await cli('doctor', '--config', file);
     assert.equal(out.stdout.includes(secret), false);
     assert.match(out.stdout, /正常，仅核对本机元数据/);

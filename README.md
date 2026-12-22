@@ -5,61 +5,33 @@
 [![Verify](https://github.com/Yzcer626/orbit-workbench-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Yzcer626/orbit-workbench-mcp/actions/workflows/ci.yml)
 ![Node](https://img.shields.io/badge/Node.js-22.18%2B-006d5c)
 
-[2.1 一键启动与重连](docs/V2.1.md) · [v2 使用与验收](docs/V2.md) · [接入 Gemini](docs/GEMINI.md) · [配置与工具](docs/TOOLS.md) · [权限边界](SECURITY.md)
+## 启动：只需选 Gemini 在哪里打开
+
+下载并解压项目，安装 **Node.js 22.18+（含 npm）**。Windows 双击下表中的一个文件即可；也可在仓库根目录运行对应命令。**脚本和命令二选一，不用先安装依赖或运行配置向导。**
+
+| 在哪里使用 Gemini                                   | Windows 双击                | 等价命令              |
+| --------------------------------------------------- | --------------------------- | --------------------- |
+| 系统默认浏览器                                      | **`Orbit-Browser.cmd`**     | `npm run browser`     |
+| Antigravity App 内置浏览器（Windows，需已安装 App） | **`Orbit-Antigravity.cmd`** | `npm run antigravity` |
+
+两个入口都会自动准备 Orbit 依赖、启动或复用同配置的 MCP 服务，并在默认浏览器单独打开**本机审批控制台**。首次安装依赖可能需要联网。保留最先启动的终端；结束时点「设置 → 停止工作台」或按 `Ctrl+C`。
+
+- **先试用**：不指定项目就使用独立的演示副本，首次创建为只读。无需登录也能查看本机控制台。
+- **使用自己的项目**：把可信的项目文件夹拖到任一脚本上。命令行可在任一命令后加 `-- "D:\Projects\my-app"`。首次在项目外生成只读配置，不会在你的项目里自动安装依赖或执行脚本。已有配置不改动。
+- **下次直接打开**：在控制台「设置 → 一键启动与重连」点「设为默认项目」。两个入口共用这个选择、权限和重连设置，切换时不用先停服务。
+- **让 Gemini 调用工具**：网页打开不等于已连接。首次需自己登录、配置 [公开 HTTPS 地址并完成 OAuth 配对](docs/GEMINI.md)。以后可复用仍有效的授权。在「连接客户端」核对最近的 MCP 请求。
+
+**不要分享控制台链接或终端截图。** 如果没有自动打开控制台，用可信浏览器打开终端中包含 `#` 的完整私密地址。更多选项和旧配置迁移见 [启动和重连](docs/V2.1.md)。
 
 ![Orbit 2.0 本机控制台与权限菜单，示例路径，已确认项目极速模式](docs/orbit-v2.png)
 
-**新版本默认逐次审批，并非截图中的极速模式。** 文件审批与验证命令已拆分；连接升级后需支持 `verificationReviewId` 和工作流的 `waiting` 状态。Gemini 网页版和原生智能体是两个独立入口。已用独立只读项目验证 Gemini 公网 OAuth 回跳和重启后免配对调用，见 [2.1 联调记录](docs/V2.1.md)。自己的部署与原生面板仍需按 [验收清单](docs/V2.md) 验证。
+截图为已授权的极速模式，**新配置默认只读**。允许写入后默认逐次审批，文件与验证命令分别批准。界面语言可在「设置 → 显示 → 语言」（Settings → Display → Language）切换。
 
-**切换界面语言：** 打开「设置 → 显示 → 语言」，可在简体中文和英语之间即时切换。英文界面对应 **Settings → Display → Language**。选择保存在项目外，不会修改项目文件、命令或对话原文。
+## 需要写入或运行测试时
 
-## 2.1 · 一键打开 Gemini
+先停止对应服务。运行 `npm run setup`（演示项目直接回车）或 `npm run setup -- "D:\Projects\my-app"`，核对命令和路径，按提示明确允许写入并保存。用上面任一入口重新启动，配置变化后需重新授权。**只想查看或连接只读项目时，不需要为此运行向导。**
 
-安装下方依赖后，Windows 双击 **`Orbit-Gemini.cmd`**，或运行 `npm run launch`。默认启动独立只读演示；也可拖入项目文件夹。工作台先启动或复用同配置的 MCP 服务，再在 Antigravity App 内置浏览器打开或复用 Gemini 标签。浏览器自行使用已有登录状态，若过期请手动登录。
-
-- 在「设置 → 一键启动与重连」设置默认项目、标签页复用和自动重连。没有已保存偏好时，一键入口开启重连；常规入口保持原先的临时授权行为。
-- Gemini 云端首次仍需配置 [HTTPS 和 OAuth 配对](docs/GEMINI.md)。重启后，在有效期内支持原客户端继续访问或刷新。查看「连接客户端」区分授权已恢复与已收到请求。退出不等于撤销。
-- [启动选项、重连有效期、桌面兼容性与实测范围](docs/V2.1.md)。不操作桌面可用 `npm run launch -- --headless`。
-
-## 先跑演示（无需模型或公网）
-
-准备 Node.js 22.18+（建议 24）、Git。浏览器测试需要本机 Edge / Chrome，或运行 `npx playwright-core install chromium` 安装兼容的 Chromium。
-
-```powershell
-git clone https://github.com/Yzcer626/orbit-workbench-mcp.git
-cd orbit-workbench-mcp
-npm ci --ignore-scripts
-npm run demo
-```
-
-1. 在本机浏览器打开终端打印的 **本机控制台** 完整私密地址（包含 `#` 后面的密钥）。不要把它交给模型。忘记地址可在另一终端运行 `npm run console`。
-2. 点 **任务与终端 → 运行预设 → verify → 运行**。在「变更与审批」核对并批准命令，再到「任务与终端」查看退出码。
-3. 同样运行 `preview`，打开 `http://127.0.0.1:4320/`，点「加一」。结束后在任务页停止预览。`Ctrl+C` 关闭工作台。
-
-演示项目是首次运行时从 `demo/` 复制的独立副本，不会改写服务源码。Windows 安装好依赖后，**双击 `Orbit.cmd` 启动演示，或把一个可信项目文件夹拖到它上面**。不需要管理员权限。
-
-## 方案 B · 使用 Gemini 网页版
-
-- `npm run gemini` 首次创建专用的**只读**演示副本和 `gemini-demo.json`。它和 `npm run demo` 的可写副本不同，不能同时占用同一组端口。
-- Windows 双击 `Orbit-Setup.cmd`，项目路径留空可配置该副本；拖入项目可配置该项目的预设、权限与可选 HTTPS 源。保存不会自动开通公网。按 [接入步骤](docs/GEMINI.md) 自行配置代理和登录、配对。只读试连成功后才按需开放写入、重启、重新授权。
-- 在「会话 → 会话来源」授权日志。选择完成的回复可创建独立 Orbit 分支；在新网页对话请求 `handoff_read` 后，在本机预览并批准这一次交接。网页不持有历史库的读取权限。
-- `Orbit-Doctor.cmd` 检查依赖、端口、浏览器、沙箱和元数据；`Orbit-Stop.cmd` 请求本机实例停止。自定义端口时将项目目录拖到对应脚本，或传入 `--config` 给 CLI。请另外关闭外部隧道。
-
-## 换成你的项目
-
-```powershell
-# 每个目录首次运行时生成独立配置，后续复用
-npm run work -- "D:\Projects\my-app"
-```
-
-也可以固定默认项目：
-
-```powershell
-node src/cli.mjs init "D:\Projects\my-app"
-npm start
-```
-
-`init` 不覆盖已有配置。没有默认配置时，`npm start` 和 `stdio` 使用演示项目。`npm run doctor` 显示默认配置、工作区和命令可用性。控制台的「连接客户端」会显示当前使用的配置路径。自定义配置可用 `node src/cli.mjs serve --config "D:\profiles\app.json"`。**一个进程只服务一个可信工作区**，配置放在项目之外；不要选择服务自身、用户主目录、盘符根目录或整块代码盘。
+在已允许写入的演示副本中，可从「任务与终端」运行 `verify`，在「变更与审批」核对并批准。也可以运行 `preview` 后访问 `http://127.0.0.1:4320/`，结束后在任务页停止预览。Git 操作需要本机 Git，浏览器 QA 需要 Edge、Chrome 或兼容 Chromium。
 
 ## 连接客户端
 
@@ -69,7 +41,7 @@ npm start
 | 支持 stdio 的客户端         | 用 `node` 直接启动 `src/cli.mjs stdio` | 由本地客户端启动进程，审批仍在浏览器内完成                      |
 | Gemini 网页版               | 自己控制的 HTTPS 域名 + `/mcp`         | [OAuth、配对与反向代理步骤](docs/GEMINI.md)                     |
 
-`4317` 是本机控制台，**绝不能放到公网**。`4318` 是带身份验证的 MCP / OAuth 服务。两者默认都只绑定 `127.0.0.1`。本项目不会自动开启隧道、登录 Google 或安装常驻服务。
+默认 `4317` 是本机控制台，**绝不能放到公网**；`4318` 是带身份验证的 MCP / OAuth 服务。首次生成配置时若端口已占用，会自动选择其他端口，请以「连接客户端」显示的地址为准。两者都只绑定 `127.0.0.1`。本项目不会自动开启隧道、登录 Google 或安装常驻服务。
 
 ### 试试这样的任务
 
@@ -88,7 +60,10 @@ npm start
 
 ## 开发与测试
 
+[使用与验收](docs/V2.md) · [配置与工具](docs/TOOLS.md) · [权限边界](SECURITY.md)
+
 ```powershell
+npm ci --ignore-scripts
 npm run check
 npm test
 # 同时验证真实浏览器交互（需要可用的浏览器）

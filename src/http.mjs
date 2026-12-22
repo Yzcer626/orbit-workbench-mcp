@@ -1,6 +1,5 @@
-import net from 'node:net';
 import fs from 'node:fs';
-import { hash, save, load } from './common.mjs';
+import { lockWorkspace, save, load, token, ensure, errorText } from './common.mjs';
 import { Startup, pinProfile } from './startup.mjs';
 import { diagnostics } from './system.mjs';
 import express from 'express';
@@ -11,7 +10,6 @@ import { Provider, mountAuth, sameSecret } from './oauth.mjs';
 import { base } from './config.mjs';
 import { preferredLocale, saveLocale } from './preferences.mjs';
 import { supportedLocale, translator } from '../ui/i18n.js';
-import { token, ensure, errorText } from './common.mjs';
 
 function appBase() {
   const app = express();
@@ -111,6 +109,11 @@ function adminApp(w, key, auth, stdio, panel, stop, startup) {
       selected: chosen.branch ? { id: chosen.branch.slice(0, 8), type: 'Bound conversation' } : null,
     });
   });
+  app.post('/console/session', (req, res) => {
+    if (req.headers.origin !== expected.origin || !startup?.consumeTicket(req.get('x-orbit-ticket')))
+      return res.sendStatus(401);
+    res.json({ key });
+  });
   app.use(
     '/api',
     (req, res, next) => {
@@ -151,8 +154,12 @@ function adminApp(w, key, auth, stdio, panel, stop, startup) {
   });
   app.post('/api/launch', async (req, res) => {
     ensure(startup, 'No HTTP transport in stdio mode');
-    ensure(!Object.keys(req.body || {}).length, 'Invalid startup settings');
-    res.json(await startup.open());
+    const fields = Object.keys(req.body || {});
+    ensure(
+      !Array.isArray(req.body) && fields.every((field) => field === 'mode'),
+      'Invalid startup settings',
+    );
+    res.json(fields.length ? await startup.launch(req.body.mode) : await startup.open());
   });
   app.post('/api/preferences', (req, res) => {
     saveLocale(w.cfg.storage, req.body?.locale);
@@ -230,29 +237,7 @@ function listen(app, port) {
     server.once('error', reject);
   });
 }
-// Kernel-owned IPC lock: independent of the requested ports and profile location.
-function lockWorkspace(root) {
-  const name = 'orbit-workbench-' + hash(process.platform === 'win32' ? root.toLowerCase() : root);
-  const endpoint =
-    process.platform === 'win32'
-      ? '\\\\.\\pipe\\' + name
-      : process.platform === 'linux'
-        ? '\0' + name
-        : path.join('/tmp', name);
-  return new Promise((resolve, reject) => {
-    const server = net.createServer((socket) => socket.destroy());
-    server.once('error', () =>
-      reject(
-        Object.assign(
-          new Error('This workspace already has an Orbit service or the lock is unavailable.'),
-          { code: 'ORBIT_WORKSPACE_BUSY' },
-        ),
-      ),
-    );
-    server.listen(endpoint, () => resolve(server));
-  });
-}
-export async function serve(w, stdio = false, onStop, { oneClick = false, openApp } = {}) {
+export async function serve(w, stdio = false, onStop, { oneClick = false, openApp, openBrowser } = {}) {
   const key = token();
   let startup, auth;
   const servers = [];
@@ -297,7 +282,7 @@ export async function serve(w, stdio = false, onStop, { oneClick = false, openAp
     })());
   try {
     if (stdio) w.openSession('stdio', 'Local stdio');
-    else startup = new Startup(w.cfg, oneClick, openApp);
+    else startup = new Startup(w.cfg, oneClick, openApp, openBrowser);
     auth = new Provider(w.cfg, w, startup?.options.reconnect);
     servers.push(
       await listen(adminApp(w, key, auth, stdio, panel, onStop || close, startup), w.cfg.adminPort),

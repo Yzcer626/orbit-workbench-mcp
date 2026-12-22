@@ -4,10 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { base, profileId } from './config.mjs';
-import { ensure, load, save, trimmedEnv } from './common.mjs';
+import { ensure, load, save, token, trimmedEnv } from './common.mjs';
 
 const schema = z.strictObject({
-  autoOpen: z.boolean(),
   openGemini: z.boolean(),
   reuseTab: z.boolean(),
   projectName: z
@@ -16,7 +15,7 @@ const schema = z.strictObject({
     .regex(/^(?!-)[^\x00-\x1f"\\/]*$/),
   reconnect: z.boolean(),
 });
-const defaults = { autoOpen: false, openGemini: true, reuseTab: true, projectName: '', reconnect: false };
+const defaults = { openGemini: true, reuseTab: true, projectName: '', reconnect: false };
 const optionsFile = (cfg) => path.join(cfg.state, 'startup.json');
 const pinFile = (storage) => path.join(storage, 'launch.json');
 export function pinnedProfile(storage) {
@@ -83,6 +82,36 @@ export function installed() {
     fs.existsSync(path.join(process.env.LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe'))
   );
 }
+async function openBrowser(url) {
+  const env = trimmedEnv();
+  let executable,
+    args = [url];
+  if (process.platform === 'win32') {
+    executable = path.join(process.env.SystemRoot, 'System32', 'rundll32.exe');
+    args = ['url.dll,FileProtocolHandler', url];
+  } else if (process.platform === 'darwin') {
+    executable = '/usr/bin/open';
+  } else {
+    if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) throw new Error('No display');
+    executable = 'xdg-open';
+    for (const name of [
+      'DISPLAY',
+      'WAYLAND_DISPLAY',
+      'DBUS_SESSION_BUS_ADDRESS',
+      'XDG_CURRENT_DESKTOP',
+      'XDG_RUNTIME_DIR',
+      'XAUTHORITY',
+    ])
+      if (process.env[name]) env[name] = process.env[name];
+  }
+  await promisify(execFile)(executable, args, {
+    cwd: base,
+    env,
+    windowsHide: true,
+    timeout: 8000,
+    maxBuffer: 4096,
+  });
+}
 const outcomes = new Set([
   'missing',
   'unverified',
@@ -119,18 +148,52 @@ async function openApp(options, signal) {
   return outcomes.has(result) ? result : 'unsupported';
 }
 export class Startup {
-  constructor(cfg, oneClick = false, run = openApp) {
+  constructor(cfg, oneClick = false, run = openApp, browser = openBrowser) {
     this.cfg = cfg;
     this.run = run;
+    this.browser = browser;
+    this.tickets = new Map();
     this.controller = new AbortController();
     this.identity = profileId(cfg);
     const file = optionsFile(cfg);
     const saved = load(file, null);
-    // Only the explicit one-click entry opts a new project into restartable grants.
-    // Never override a previous choice, even on subsequent one-click launches.
+    // Older profiles could force Antigravity on regular starts. The launcher now decides.
+    if (saved && typeof saved === 'object') delete saved.autoOpen;
     this.options = schema.parse(saved ?? { ...defaults, reconnect: oneClick });
     if (!saved && oneClick) save(file, this.options);
     this.status = 'idle';
+  }
+  consumeTicket(ticket) {
+    const expires = this.tickets.get(ticket);
+    this.tickets.delete(ticket);
+    return expires > Date.now();
+  }
+  async launch(mode) {
+    ensure(mode === 'browser' || mode === 'antigravity', 'Invalid startup settings');
+    // Never put the console's long-lived admin key on a browser command line.
+    // Only the local console can redeem this short-lived, single-use fragment.
+    const ticket = token();
+    if (this.tickets.size >= 8) this.tickets.delete(this.tickets.keys().next().value);
+    this.tickets.set(ticket, Date.now() + 60000);
+    let consoleOpened = true;
+    try {
+      await this.browser(`${this.cfg.admin}/#open=${ticket}`);
+    } catch {
+      this.tickets.delete(ticket);
+      consoleOpened = false;
+    }
+    if (mode === 'antigravity') return { consoleOpened, ...(await this.open()) };
+    let status = 'consoleOnly';
+    if (this.options.openGemini) {
+      try {
+        await this.browser('https://gemini.google.com/app');
+        status = 'browser';
+      } catch {
+        status = 'browserFailed';
+      }
+    }
+    if (!this.pending) this.status = status;
+    return { consoleOpened, status };
   }
   state() {
     let pinned = false;

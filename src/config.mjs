@@ -105,7 +105,11 @@ export function configure(raw, storage = home, filename = '') {
     admin: `http://127.0.0.1:${cfg.adminPort}`,
   };
 }
-export function init(root, filename = defaultConfig, demo = false, readOnly = false) {
+export function init(
+  root,
+  filename = defaultConfig,
+  { demo = false, readOnly = false, adminPort = 4317, mcpPort = 4318 } = {},
+) {
   root = fs.realpathSync.native(root);
   ensure(!fs.existsSync(filename), 'Config already exists. Edit it locally or choose another --config.');
   const commands = {};
@@ -156,8 +160,8 @@ export function init(root, filename = defaultConfig, demo = false, readOnly = fa
   const steps = ['lint', 'typecheck', 'test', 'build'].filter((k) => k in commands);
   const raw = {
     root,
-    adminPort: 4317,
-    mcpPort: 4318,
+    adminPort,
+    mcpPort,
     readOnly,
     allowPush: false,
     publicOrigin: '',
@@ -178,8 +182,8 @@ export function getConfig(filename = defaultConfig) {
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     const target = fs.mkdtempSync(path.join(home, 'playground-'));
     fs.cpSync(path.join(base, 'demo'), target, { recursive: true });
-    init(target, filename, true);
+    init(target, filename, { demo: true });
   }
-  ensure(fs.existsSync(filename), 'Run node src/cli.mjs init <project> or npm run demo first.');
+  ensure(fs.existsSync(filename), 'Config not found. Check --config or launch with a project folder.');
   return configure(load(filename), home, filename);
 }
