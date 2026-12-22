@@ -1,382 +1,653 @@
+import {
+  t,
+  setLocale,
+  el,
+  button,
+  tool,
+  stack,
+  flex,
+  hint,
+  label,
+  row,
+  pill,
+  empty,
+  pre,
+  select,
+  group,
+  permissionMenu,
+  modes,
+} from './shared.js';
+import { settings, choose } from './settings.js';
+import { connection, launcher } from './startup.js';
+import { conversations } from './conversations.js';
 const $ = (id) => document.getElementById(id);
-const secret = location.hash.slice(1) || sessionStorage.getItem('orbit');
-if (location.hash) {
-  history.replaceState(null, '', '/');
-  sessionStorage.setItem('orbit', secret);
+const key = location.hash.slice(1) || sessionStorage.getItem('orbit');
+if (key) {
+  sessionStorage.setItem('orbit', key);
+  history.replaceState(null, '', location.pathname);
 }
-const labels = {
-  edit: '修改文件',
-  restore: '恢复检查点',
-  job: '执行命令',
-  git: 'Git 变更',
-  browser: '浏览器验证',
-  report: '验证报告',
-  tasks: '任务清单',
-  memory: '项目记忆',
-  plan: '实施计划',
-  pending: '待审批',
-  requested: '已提交',
-  approved: '已批准',
-  running: '执行中',
-  denied: '已拒绝',
-  expired: '已过期',
-  failed: '失败',
-  done: '已执行',
-  passed: '通过',
-  stopped: '已停止',
-  timeout: '已超时',
-  saved: '已保存',
-  applied: '已应用',
-};
-const tabs = {
-  reviews: '审批收件箱',
-  jobs: '运行任务',
-  notes: '项目笔记',
-  history: '检查点',
-  activity: '操作记录',
-};
-let tab = 'reviews',
+setLocale(localStorage.getItem('lang'));
+document.documentElement.dataset.theme = localStorage.getItem('theme') || 'system';
+const tabs = [
+  'home',
+  'chat',
+  'reviews',
+  'jobs',
+  'notes',
+  'history',
+  'qa',
+  'activity',
+  'settings',
+  'connect',
+];
+const badge = (s) => pill(t.value('status', s), s);
+const dateTime = (value) => new Date(value).toLocaleString(t.locale);
+const time = (value) => new Date(value).toLocaleTimeString(t.locale);
+function reviewTitle(r) {
+  if (r.kind === 'git') return 'Git · ' + t.value('action', r.title.split(' · ')[1]);
+  if (r.kind === 'browser') return t('qa') + ' · ' + r.title.split(' · ')[1];
+  if (r.kind === 'worktree') return t('worktreeTitle');
+  if (r.restoreId) return t('restoreTitle', { id: r.restoreId });
+  if (r.importPath) return t('importTitle', { path: r.importPath });
+  return r.title;
+}
+let tab = sessionStorage.getItem('tab') || 'home',
   state,
-  last = '',
-  timer,
-  revision = 0;
-function text(el, s) {
-  el.textContent = String(s);
-  return el;
-}
-function node(tag, s = '', cls = '') {
-  const el = document.createElement(tag);
-  el.className = cls;
-  return text(el, s);
-}
-function toast(message) {
-  text($('toast'), message);
+  session = 'console',
+  lastMenu,
+  closeMenu,
+  generation = 0,
+  serial = 0,
+  toastTimer;
+const selected = {},
+  scroll = {};
+const ctx = {
+  api,
+  dialog,
+  close,
+  toast,
+  go,
+  refresh,
+  split,
+  copy,
+  diff,
+  get data() {
+    return state;
+  },
+  get session() {
+    return session;
+  },
+  get permissions() {
+    return state.sessions.find((s) => s.id === session)?.permissions;
+  },
+  get handoffs() {
+    return state.handoffs;
+  },
+};
+function toast(text) {
+  clearTimeout(toastTimer);
   $('toast').hidden = false;
-  clearTimeout(timer);
-  timer = setTimeout(() => ($('toast').hidden = true), 3500);
+  $('toast').textContent = text;
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 5000);
 }
-function button(label, fn, cls = '') {
-  const el = node('button', label, cls);
-  el.onclick = async () => {
-    el.disabled = true;
-    try {
-      await fn();
-    } catch (e) {
-      if ($('dialog').open) $('detail').append(node('p', e.message, 'warn'));
-      else toast(e.message);
-    } finally {
-      el.disabled = false;
+function error(e) {
+  if ($('dialog').open) {
+    $('problem')?.remove();
+    const msg = el('p', 'danger', t.message(e.message));
+    msg.id = 'problem';
+    msg.role = 'alert';
+    $('detail').prepend(msg);
+    $('dialog').scrollTop = 0;
+  } else toast(t.message(e.message));
+}
+window.addEventListener('orbit-error', (e) => error(e.detail));
+window.addEventListener('unhandledrejection', (e) => error(e.reason));
+async function api(path, data) {
+  const res = await fetch('/api/' + path, {
+    method: data === undefined ? 'GET' : 'POST',
+    headers: { 'x-orbit-admin': key || '', 'Content-Type': 'application/json', 'x-orbit-locale': t.locale },
+    body: JSON.stringify(data),
+    redirect: 'error',
+  });
+  if (res.status === 401) throw new Error(t('reopenConsole'));
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error || res.statusText);
+  return result;
+}
+function dialog(title, ...nodes) {
+  $('dialogTitle').textContent = title;
+  $('detail').replaceChildren(...nodes.filter((n) => n !== false && n != null));
+  if (!$('dialog').open) $('dialog').showModal();
+  $('dialog').scrollTop = 0;
+}
+function close() {
+  $('dialog').close();
+}
+$('close').onclick = close;
+$('dialog').onclose = () => $('detail').replaceChildren();
+function copy(text, title = t('copy')) {
+  return button(
+    title,
+    async () => {
+      await navigator.clipboard.writeText(text);
+      toast(t('copied'));
+    },
+    'outline',
+    'copy',
+  );
+}
+function go(next, id) {
+  close();
+  scroll[tab] = $('content').scrollTop;
+  tab = next;
+  sessionStorage.setItem('tab', tab);
+  if (id) selected[tab] = id;
+  render(true);
+}
+function split(list, body, show = !!selected[tab]) {
+  const back = button(
+    t('back'),
+    () => {
+      delete selected[tab];
+      return render(true);
+    },
+    'back',
+    'back',
+  );
+  return el(
+    'div',
+    'split' + (show ? ' show' : ''),
+    el('div', 'list', list),
+    el('article', 'document', back, body),
+  );
+}
+async function master(items, describe, detail) {
+  if (!items.length) return empty(t('empty'));
+  const current = items.find((x) => x.id === selected[tab]) || items[0];
+  if (['reviews', 'qa'].includes(tab) && !matchMedia('(max-width:720px)').matches)
+    selected[tab] = current.id;
+  const list = items.map((item) =>
+    button(describe(item), () => go(tab, item.id), 'item ' + (current === item ? 'selected' : '')),
+  );
+  return split(list, await detail(current));
+}
+function diff(text) {
+  const parts = text.split(/(?=^Index: |^diff --git |^={20,}$)/m);
+  const result = stack();
+  for (const part of parts) {
+    const block = el('div', 'diff');
+    let left = 0,
+      right = 0;
+    for (const line of part.split('\n')) {
+      const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+      if (h) {
+        left = +h[1];
+        right = +h[2];
+      }
+      const added = line.startsWith('+') && !line.startsWith('+++ '),
+        removed = line.startsWith('-') && !line.startsWith('--- '),
+        both = line.startsWith(' ');
+      block.append(
+        el(
+          'div',
+          added ? 'plus' : removed ? 'minus' : '',
+          el('span', '', left && (removed || both) ? left++ : ''),
+          el('span', '', right && (added || both) ? right++ : ''),
+          el('span', '', line || ' '),
+        ),
+      );
     }
-  };
-  return el;
+    result.append(group(part.match(/^(?:Index: |\+\+\+ )(.+)$/m)?.[1] || t('diff'), block, true));
+  }
+  return result;
 }
-function actions(...buttons) {
-  const div = node('div', '', 'actions');
-  div.append(...buttons);
-  return div;
-}
-async function api(endpoint, post = false) {
-  const res = await fetch('/api/' + endpoint, {
-    method: post ? 'POST' : 'GET',
-    headers: { 'x-orbit-admin': secret || '' },
-  });
-  if (res.status === 401)
-    throw new Error('请在本机运行 node src/cli.mjs console，使用完整的私密地址打开工作台。');
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || '请求失败');
-  return res.json();
-}
-function modal(title, ...children) {
-  text($('dialogTitle'), title);
-  $('detail').replaceChildren(...children);
-  $('dialog').showModal();
-}
-function stamp(time) {
-  return new Date(time).toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-}
-function card(title, meta, status) {
-  const box = node('article', '', 'card'),
-    row = node('div', '', 'row'),
-    desc = node('div');
-  desc.append(node('h3', title), node('div', meta, 'meta'));
-  row.append(desc);
-  if (status) row.append(node('span', labels[status] || status, 'tag ' + status));
-  box.append(row);
-  return box;
-}
-function empty(title, subtitle, btn) {
-  const box = node('div', '', 'empty');
-  box.append(node('h3', title), node('div', subtitle));
-  if (btn) box.append(btn);
-  return box;
-}
-function connect() {
-  if (!state) return;
-  const parts = [
-    node(
-      'h3',
-      state.stdio
-        ? 'STDIO · 本地客户端'
-        : state.remote
-          ? 'Gemini · 远程 OAuth'
-          : 'Streamable HTTP · 仅本机',
+function dashboard() {
+  const p = ctx.permissions,
+    open = state.reviews.filter((r) => r.status === 'pending'),
+    jobs = state.jobs.filter((j) => ['running', 'waiting'].includes(j.status));
+  return stack(
+    el('h2', '', t('workspace')),
+    row(state.root, state.filename, pill(state.readOnly ? t('readOnly') : t('editsByReview'))),
+    row(
+      'MCP',
+      state.stdio ? 'stdio' : state.endpoint,
+      state.connection && pill(t.value('connection', state.connection.state)),
+      button(t('connectAction'), () => go('connect'), 'outline', 'connect'),
     ),
-  ];
-  if (!state.stdio) {
-    const pair = state.remote;
-    parts.push(
-      node('pre', state.endpoint),
-      node(
-        'p',
-        pair
-          ? '把地址添加到 Gemini 自定义应用。只在你发起的授权页面输入一次性配对码，5 分钟内有效。'
-          : '在客户端填写此地址，并使用 Authorization: Bearer <令牌> 请求头。本地令牌 8 小时内有效。',
+    state.startup && launcher(ctx),
+    row(
+      t('localPermissions'),
+      t.message(p.reason) ||
+        `${t.value('scope', p.effectiveSource)} · ${t(p.sandbox ? 'sandbox' : 'noSandbox')}`,
+      button(modes[p.mode], () => go('settings'), 'outline', p.mode),
+    ),
+    row(
+      t('reviewInbox'),
+      t('separateReviews'),
+      button(`${open.length} · ${t('reviews')}`, () => go('reviews'), 'outline', 'reviews'),
+    ),
+    ...open.slice(0, 4).map((r) =>
+      row(
+        reviewTitle(r),
+        t.value('kind', r.kind),
+        button(t('reviewAction'), () => go('reviews', r.id), 'primary'),
       ),
-      node(
-        'p',
-        '凭据允许读取项目、笔记和任务日志，不要发到聊天或提交到仓库。重启将使所有令牌失效。',
-        'warn',
-      ),
-    );
-    const output = node('div');
-    parts.push(
-      actions(
-        button(
-          '撤销全部授权',
-          async () => {
-            if (confirm('断开所有 HTTP 客户端？')) {
-              await api('auth/reset', true);
-              text(output, '已撤销所有授权。');
-            }
-          },
-          'danger',
-        ),
-        button(
-          pair ? '生成配对码' : '生成本地令牌',
-          async () => {
-            const { value, expiresAt } = await api(pair ? 'auth/pair' : 'auth/local', true);
-            output.replaceChildren(
-              node('pre', value),
-              node('p', '有效期至 ' + stamp(expiresAt * 1000)),
-              button('复制到剪贴板', async (e) => {
-                await navigator.clipboard.writeText(value);
-                text(output, '已复制，请妥善保管。');
-              }),
-            );
-          },
-          'primary',
-        ),
-      ),
-      output,
-    );
-  } else parts.push(node('p', '当前客户端使用标准输入输出直接通信，无需 HTTP 令牌。'));
-  parts.push(
-    node('h3', '本机配置'),
-    node('pre', state.filename),
-    node('p', '在本机编辑配置后重启服务。连接 Gemini 的步骤见仓库 docs/GEMINI.md。请勿公开控制台地址。'),
+    ),
+    row(
+      t('activeJobs'),
+      jobs.map((j) => j.name).join(' · '),
+      button(`${jobs.length} · ${t('jobs')}`, () => go('jobs'), 'outline', 'jobs'),
+    ),
+    row(
+      t('handoffHistory'),
+      t('importPrivacy'),
+      button(t('openChat'), () => go('chat'), 'outline', 'chat'),
+    ),
+    hint(t('productWarning')),
   );
-  modal('连接客户端', ...parts);
 }
-function review(r) {
-  const box = card(r.title, `${labels[r.kind]} · ${stamp(r.at)} · ${r.id.slice(0, 8)}`, r.status);
-  if (r.detail) {
-    const pre = node('pre', '', 'diff');
-    for (const line of r.detail.split('\n'))
-      pre.append(node('span', line, line.startsWith('+') ? 'ins' : line.startsWith('-') ? 'del' : ''));
-    box.append(pre);
-  }
-  if (r.error) box.append(node('p', r.error, 'warn'));
-  if (r.status === 'pending') {
-    const warnings = {
-      job: '命令会以你的系统权限运行当前项目代码。请确认项目与依赖可信，检查本地更改。',
-      git: 'Git 会使用本机配置与钩子。推送会将提交公开给远端，切换分支会更新工作区。',
-      browser: '浏览器可能点击或提交数据，截图、日志和页面内容会返回给客户端。',
-    };
-    if (r.kind === 'edit' && r.detail.includes('--- Verify after edit'))
-      warnings.edit = '本次授权也会在修改后运行上面列出的本机命令，请核对命令、项目代码和依赖。';
-    if (warnings[r.kind]) box.append(node('p', warnings[r.kind], 'warn'));
-    const decide = async (action) => {
-      const out = await api(`reviews/${r.id}/${action}`, true);
-      toast(out.error || labels[out.status]);
-      await refresh(true);
-    };
-    box.append(
-      actions(
-        button('拒绝', () => decide('deny'), 'danger'),
-        button('批准并执行', () => decide('approve'), 'primary'),
-      ),
-    );
-  }
-  if (r.output) {
-    const details = node('details');
-    details.append(node('summary', '执行结果'), node('pre', r.output));
-    box.append(details);
-  }
-  if (r.screenshot)
-    box.append(
-      actions(
-        button('查看截图', async () => {
-          const img = node('img');
-          img.alt = '验证截图';
-          img.src = 'data:image/jpeg;base64,' + (await api('images/' + r.id)).data;
-          modal(r.title, img);
-        }),
-      ),
-    );
-  return box;
-}
-function jobs() {
-  const cards = state.jobs.map((j) => {
-    const box = card(
-      j.name,
-      `${stamp(j.at)} · ${j.step}/${j.steps} 步` + (j.code != null ? ` · 退出码 ${j.code}` : ''),
-      j.status,
-    );
-    const buttons = [
-      button('查看日志', async () => {
-        const out = await api('jobs/' + j.id);
-        modal(j.name, node('pre', out.log || '暂无输出', 'log'));
-      }),
-    ];
-    if (j.status === 'running')
-      buttons.push(
-        button(
-          '停止任务',
-          async () => {
-            await api(`jobs/${j.id}/stop`, true);
-            await refresh(true);
-          },
-          'danger',
-        ),
+function reviewList(qa = false) {
+  return master(
+    state.reviews.filter((r) => !qa || r.kind === 'browser'),
+    (r) => stack(label(reviewTitle(r), t.value('kind', r.kind) + ' · ' + time(r.at)), badge(r.status)),
+    async (r) => {
+      const box = stack(
+        flex(el('h2', '', reviewTitle(r)), badge(r.status)),
+        hint(`${dateTime(r.at)} · ${r.id} · ${t.session(r.session)}`),
       );
-    box.append(actions(...buttons));
-    return box;
-  });
-  if (!state.readOnly && state.recipes.length) {
-    cards.push(node('h3', '可用命令与工作流'));
-    for (const r of state.recipes) {
-      const box = card(r.name, r.steps ? r.steps.join(' → ') : `${r.description} · 超时 ${r.timeoutSec} s`);
-      box.firstChild.append(
-        button('提交审批', async () => {
-          await api('recipes/' + r.name, true);
-          switchTab('reviews');
-        }),
-      );
-      cards.push(box);
-    }
-  }
-  return cards.length ? cards : [empty('暂无运行任务', '在本地配置中添加命令，重启后即可运行。')];
-}
-function render(checkpoints) {
-  const pending = state.reviews.filter((r) => r.status === 'pending');
-  const count = pending.length;
-  text($('count'), count);
-  text($('running'), state.jobs.filter((j) => j.status === 'running').length);
-  text($('nnotes'), state.artifacts.length);
-  text($('mode'), state.readOnly ? 'READ ONLY' : state.stdio ? 'STDIO' : state.remote ? 'OAUTH' : 'LOCAL');
-  text($('folder'), state.root);
-  text($('project'), state.root.split(/[\\/]/).at(-1));
-  $('overview').hidden = tab !== 'reviews';
-  text(
-    $('headline'),
-    state.readOnly ? '当前工作区为只读' : count ? `${count} 项操作等待你的确认` : '所有待办已处理',
-  );
-  text(
-    $('caption'),
-    count
-      ? '逐项核对执行内容。未处理的请求会在 10 分钟后过期。'
-      : '文件改动、运行命令和浏览器测试都会先提交到这里。',
-  );
-  let cards = [];
-  if (tab === 'reviews') {
-    cards = [...pending, ...state.reviews.filter((r) => r.status !== 'pending')].map(review);
-    if (!cards.length)
-      cards = [
-        empty(
-          '还没有审批请求',
-          '连接 MCP 客户端，或先试着提交一个本机任务。',
-          button('查看可用任务', () => switchTab('jobs')),
-        ),
-      ];
-  }
-  if (tab === 'jobs') cards = jobs();
-  if (tab === 'activity')
-    cards = state.activity.map((a) =>
-      card(labels[a.kind] || a.kind, stamp(a.at) + ' · ' + a.id.slice(0, 8), a.event),
-    );
-  if (tab === 'notes')
-    cards = state.artifacts.map((n) => {
-      const box = card(n.title, stamp(n.at), n.kind);
-      box.firstChild.append(
-        button('阅读', async () => modal(n.title, node('pre', (await api('notes/' + n.id)).body))),
-      );
-      return box;
-    });
-  if (tab === 'history')
-    cards = checkpoints.map((cp) => {
-      const box = card(cp.title, stamp(cp.at) + ' · ' + cp.files.length + ' 个文件', cp.status);
-      box.append(node('pre', cp.files.join('\n')));
-      if (!state.readOnly && cp.status === 'applied')
+      if (r.error) box.append(el('p', 'danger', t.message(r.error)));
+      if (r.detail)
         box.append(
-          actions(
-            button('预览回滚', async () => {
-              await api('checkpoints/' + cp.id, true);
-              switchTab('reviews');
-            }),
+          ['edit', 'restore'].includes(r.kind)
+            ? diff(r.detail)
+            : pre(t.details(parseOutput(r.detail) ?? r.detail)),
+        );
+      if (r.verify) box.append(hint(t('verifyAfterEdit', { command: r.verify })));
+      if (r.verification) box.append(flex(t('verificationWritten'), badge(r.verification)));
+      if (r.verificationError)
+        box.append(el('p', 'warn', t('verificationFailure'), ': ', t.message(r.verificationError)));
+      if (r.verificationReviewId)
+        box.append(button(t('linkedCommand'), () => go('reviews', r.verificationReviewId), 'outline'));
+      if (r.jobId) box.append(button(t('jobLogs'), () => go('jobs', r.jobId), 'outline'));
+      if (r.passed !== undefined) box.append(flex(t('qa'), badge(r.passed ? 'passed' : 'failed')));
+      if (r.failure) box.append(el('p', 'danger', t.message(r.failure)));
+      if (r.output) box.append(pre(r.output));
+      if (r.screenshot) {
+        const img = el('img');
+        img.alt = t('qa');
+        const image = await api(`images/${r.id}`);
+        img.src = `data:${image.mimeType};base64,${image.data}`;
+        box.append(img);
+      }
+      if (r.status === 'pending') {
+        const decide = async (action) => {
+          await api(`reviews/${r.id}/${action}`, {});
+          await refresh(true);
+        };
+        const allow = button(t('approveOnce'), () => decide('approve'), 'primary', 'check');
+        allow.disabled = state.busy;
+        box.append(
+          hint(['job', 'step'].includes(r.kind) ? t('commandWarning') : t('approvalScope')),
+          el(
+            'div',
+            'sticky flex',
+            allow,
+            button(t('deny'), () => decide('deny'), 'outline danger'),
+            hint(t('expires') + time(r.until)),
           ),
         );
+      }
       return box;
-    });
-  if (!cards.length)
-    cards = [
-      empty(
-        '暂无' + tabs[tab],
-        tab === 'history' ? '通过审批的文件改动会自动生成检查点。' : '项目活动会显示在这里。',
-      ),
-    ];
-  $('content').replaceChildren(...cards);
+    },
+  );
 }
-async function refresh(force = false) {
-  const rev = ++revision;
+function parseOutput(text) {
   try {
-    const data = await api('state'),
-      cp = tab === 'history' ? await api('checkpoints') : [];
-    if (rev !== revision) return;
-    text($('live'), '本机服务在线');
-    $('live').className = 'ready';
-    $('offline').hidden = true;
-    const key = JSON.stringify([data, cp, tab]);
-    if (key === last && !force) return;
-    state = data;
-    last = key;
-    render(cp);
-  } catch (e) {
-    text($('live'), '未连接');
-    $('live').className = '';
-    $('offline').hidden = false;
-    text($('offline'), e.message);
+    return JSON.parse(text);
+  } catch {
+    return null;
   }
 }
-function switchTab(name) {
-  tab = name;
-  text($('heading'), tabs[tab]);
-  document
-    .querySelectorAll('nav button')
-    .forEach((b) => b.classList.toggle('selected', b.dataset.tab === tab));
-  refresh(true);
+async function jobs() {
+  const recipes = state.recipes.map((r) => {
+    const b = button(
+      t('run'),
+      async () => {
+        const result = await api('recipes/' + r.name, {});
+        await refresh();
+        go(result.result?.jobId ? 'jobs' : 'reviews', result.result?.jobId || result.id);
+      },
+      'outline',
+    );
+    b.disabled = state.readOnly;
+    return row(r.name, r.steps?.join(' → ') || t.description(r.description), b);
+  });
+  const results = await master(
+    state.jobs,
+    (j) => label(j.name, `${t.value('status', j.status)} · ${j.step}/${j.steps} · ${j.code ?? '–'}`),
+    async (j) => {
+      const data = await api('jobs/' + j.id);
+      const logs = pre(data.log || '…');
+      if (data.status === 'running') logs.dataset.job = data.id;
+      const actions = flex(badge(data.status), copy(data.log));
+      if (data.reviewId)
+        actions.append(button(t('reviewStep'), () => go('reviews', data.reviewId), 'outline'));
+      if (['running', 'waiting'].includes(data.status))
+        actions.append(
+          button(
+            t('stop'),
+            async () => {
+              await api(`jobs/${j.id}/stop`, {});
+              await refresh(true);
+            },
+            'outline danger',
+          ),
+        );
+      const end = data.ended ? Date.parse(data.ended) : Date.now();
+      const duration = t('seconds', { count: ((end - Date.parse(data.at)) / 1000).toFixed(1) });
+      return stack(
+        el('h2', '', data.name),
+        actions,
+        hint(
+          `${data.step}/${data.steps} · ${duration} · ${t('exitCode')} ${data.code ?? '–'} · ${data.id}`,
+        ),
+        logs,
+      );
+    },
+  );
+  return stack(
+    hint(t('localTaskPolicy') + modes[state.sessions[0].permissions.mode]),
+    group(
+      t('runPreset'),
+      recipes.length ? recipes : empty(t('noPresets')),
+      !state.jobs.length || !selected.jobs,
+    ),
+    results,
+  );
 }
-document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => switchTab(b.dataset.tab)));
-$('reload').onclick = () => refresh(true);
-$('connect').onclick = connect;
-$('close').onclick = () => $('dialog').close();
-$('dialog').onclose = () => $('detail').replaceChildren();
-refresh();
-setInterval(() => {
-  if (!document.hidden) refresh();
-}, 2500);
+function connect() {
+  const auth = async (mode) => {
+    const data = await api('auth/' + mode, {});
+    dialog(
+      mode === 'pair' ? t('pairingCode') : t('localToken'),
+      hint(t('keepPrivate') + dateTime(data.expiresAt * 1000)),
+      pre(data.value),
+      copy(data.value),
+    );
+    await refresh();
+  };
+  const panel = async (session) => {
+    await api('panel', { session });
+    await refresh(true);
+  };
+  return stack(
+    row(
+      'Orbit MCP',
+      state.stdio ? 'stdio' : state.endpoint,
+      pill(state.readOnly ? t('readOnly') : t('localPermissions')),
+    ),
+    hint(state.root + ' · ' + state.projectId),
+    pre(state.filename),
+    ...(!state.stdio
+      ? [
+          connection(ctx),
+          row(
+            t('geminiWeb') + ' · OAuth',
+            t('proxyWarning'),
+            button(t('pair'), () => auth('pair'), 'outline'),
+          ),
+          ...(!state.remote
+            ? [
+                row(
+                  t('localMcp'),
+                  t('loopbackToken'),
+                  button(t('createToken'), () => auth('local'), 'outline'),
+                ),
+              ]
+            : []),
+          row(
+            t('revokeConnections'),
+            t('revokeHint'),
+            button(
+              t('revokeAll'),
+              () =>
+                dialog(
+                  t('confirmRevoke'),
+                  button(
+                    t('confirm'),
+                    async () => {
+                      await api('auth/reset', {});
+                      close();
+                      await refresh(true);
+                    },
+                    'danger outline',
+                  ),
+                ),
+              'danger outline',
+            ),
+          ),
+        ]
+      : []),
+    row(
+      t('readOnlyPanel'),
+      t('panelPrivacy'),
+      button(
+        state.panel ? t('panelDisable') : t('panelEnable'),
+        () => panel(state.panel ? null : session),
+        'outline',
+      ),
+    ),
+    ...state.sessions.map((s) =>
+      row(
+        t.sessionLabel(s),
+        ['console', 'stdio'].includes(s.id) ? '' : s.id,
+        pill(modes[s.permissions.mode]),
+      ),
+    ),
+  );
+}
+function activityTitle(a) {
+  const action = t.value('status', t.value('event', a.event));
+  let subject = t.value('kind', a.kind);
+  if (a.event === 'settings') subject = t.value('scope', a.kind);
+  // Job starts and exits use the user's recipe name, not a review kind.
+  if (a.event === 'launch' || a.code !== undefined) subject = a.kind;
+  return subject + ' · ' + action;
+}
+const views = {
+  home: dashboard,
+  chat: () => conversations(ctx),
+  reviews: () => reviewList(),
+  jobs,
+  qa: () => reviewList(true),
+  settings: () => settings(ctx),
+  connect,
+  notes: () =>
+    master(
+      state.artifacts,
+      (a) => label(a.title, t.value('kind', a.kind)),
+      async (a) => {
+        const { body } = await api('notes/' + a.id);
+        return stack(el('h2', '', a.title), hint(dateTime(a.at)), pre(body), copy(body));
+      },
+    ),
+  history: async () =>
+    master(
+      await api('checkpoints'),
+      (c) => label(reviewTitle(c), t.value('status', c.status)),
+      (c) => {
+        const request = button(
+          t('requestRestore'),
+          async () => {
+            const result = await api('checkpoints/' + c.id, {});
+            await refresh();
+            go('reviews', result.id);
+          },
+          'outline',
+          'history',
+        );
+        request.disabled = c.status !== 'applied' || state.readOnly;
+        return stack(
+          el('h2', '', reviewTitle(c)),
+          hint(dateTime(c.at) + ' · ' + c.id),
+          pre(c.files.join('\n')),
+          hint(t('restoreWarning')),
+          request,
+        );
+      },
+    ),
+  activity: () =>
+    stack(
+      ...(state.activity.length
+        ? state.activity.map((a) =>
+            row(
+              activityTitle(a),
+              [
+                dateTime(a.at),
+                a.command,
+                modes[a.mode],
+                t.value('scope', a.source),
+                t.message(a.reason),
+                t.session(a.session),
+                a.session === a.id ? null : a.id,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              a.code === undefined ? null : pill(t('exitCode') + ' ' + a.code),
+            ),
+          )
+        : [empty('—')]),
+    ),
+};
+async function render(reset = false) {
+  const n = ++generation;
+  if (!state) return;
+  $('heading').replaceChildren(
+    el('h1', '', t(tab)),
+    tool('refresh', t('refresh'), () => refresh(true)),
+  );
+  for (const node of $('nav').children) node.classList.toggle('selected', node.dataset.tab === tab);
+  const top = reset ? scroll[tab] || 0 : $('content').scrollTop;
+  const view = await views[tab]();
+  if (n !== generation) return;
+  $('content').replaceChildren(view);
+  $('content').scrollTop = top;
+}
+function chrome() {
+  const p = ctx.permissions;
+  $('project').textContent = state.root.split(/[\\/]/).at(-1);
+  $('project').title = state.root;
+  $('folder').textContent = state.root;
+  $('folder').title = state.root;
+  $('mode').textContent = state.readOnly
+    ? t('readOnly')
+    : state.stdio
+      ? 'stdio'
+      : state.remote
+        ? 'OAuth'
+        : t('loopback');
+  const count = state.reviews.filter((r) => r.status === 'pending').length;
+  for (const [key, n] of [
+    ['reviews', count],
+    ['chat', state.handoffs.length],
+  ]) {
+    const b = $('nav').querySelector(`[data-tab=${key}]`);
+    b.querySelector('.pill')?.remove();
+    if (n) b.append(pill(n, 'pending'));
+  }
+  const current = JSON.stringify([p, state.sessions.map((s) => s.id)]);
+  if (lastMenu === current) return;
+  const restore = $('permissions').contains(document.activeElement);
+  closeMenu?.(false);
+  lastMenu = current;
+  const selector = select(
+    state.sessions.map((s) => [
+      s.id,
+      t.sessionLabel(s) + (['console', 'stdio'].includes(s.id) ? '' : ' · ' + s.id.slice(0, 7)),
+    ]),
+    session,
+    (id) => {
+      session = id;
+      chrome();
+      render();
+    },
+  );
+  selector.title = t('sessionTarget');
+  selector.setAttribute('aria-label', selector.title);
+  $('target').replaceChildren(selector);
+  closeMenu = permissionMenu(
+    $('permissions'),
+    p,
+    (key) => choose(ctx, 'session', key),
+    () => go('settings'),
+  );
+  if (restore) $('permissions').querySelector('button').focus();
+}
+async function refresh(force = false) {
+  const n = ++serial;
+  try {
+    const next = await api('state');
+    if (n !== serial) return;
+    if ((!state || (next.locale && next.locale !== t.locale)) && !$('dialog').open) {
+      setLocale(next.locale || t.locale);
+      if (next.locale) localStorage.setItem('lang', t.locale);
+      buildNavigation();
+      force = true;
+    }
+    const historyChanged = next.historyRevision !== state?.historyRevision;
+    const changed = !state || JSON.stringify(next) !== JSON.stringify(state);
+    if (!next.sessions.some((s) => s.id === session)) session = 'console';
+    state = next;
+    $('offline').hidden = true;
+    $('live').textContent = t('connected');
+    $('live').className = '';
+    chrome();
+    if (
+      force ||
+      (tab === 'chat' && historyChanged && !$('dialog').open) ||
+      (changed && !['chat', 'settings'].includes(tab))
+    )
+      await render();
+    const live = document.querySelector('pre[data-job]');
+    if (live && !changed && !document.getSelection()?.toString()) {
+      const { log } = await api('jobs/' + live.dataset.job);
+      if (log && log !== live.textContent) {
+        const follow = live.scrollHeight - live.scrollTop <= live.clientHeight + 8;
+        live.textContent = log;
+        if (follow) live.scrollTop = live.scrollHeight;
+      }
+    }
+    if ($('handoff-actions')) $('handoff-actions').dispatchEvent(new Event('sync'));
+  } catch (e) {
+    if (n !== serial) return;
+    $('offline').textContent = t.message(e.message);
+    $('offline').hidden = false;
+    $('live').className = 'lost';
+    $('live').textContent = t('offline');
+  }
+}
+function buildNavigation() {
+  lastMenu = null;
+  document.title = 'Orbit · ' + t('workbench');
+  $('close').setAttribute('aria-label', t('close'));
+  $('nav').replaceChildren();
+  $('tools').replaceChildren();
+  $('toast').hidden = true;
+  for (const key of tabs) {
+    const title = t(key);
+    if (['notes', 'settings'].includes(key)) $('nav').append(el('hr'));
+    const b = button(el('span', '', title), () => go(key), '', key);
+    b.dataset.tab = key;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    $('nav').append(b);
+  }
+  $('tools').append(
+    tool('connect', t('connect'), () => go('connect')),
+    tool('settings', t('settings'), () => go('settings')),
+  );
+}
+// A new browser may not yet know the preference stored by another console.
+$('live').textContent = localStorage.getItem('lang') ? t('connecting') : '…';
+await refresh(true);
+setInterval(() => refresh(), 2400);

@@ -1,0 +1,1 @@
+{ "mcpServers": { "panel": { "command": "node", "args": ["${PLUGIN_ROOT}/server.mjs"] } } }

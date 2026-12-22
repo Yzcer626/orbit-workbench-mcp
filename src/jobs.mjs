@@ -1,5 +1,6 @@
 import { spawn, execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { translator } from '../ui/i18n.js';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,8 +8,30 @@ import { clip, ensure, errorText, now, trimmedEnv, uid, inside } from './common.
 
 const windows = process.platform === 'win32';
 const run = promisify(execFile);
+// Mark only Orbit's own lines. A command can print identical text and it must remain verbatim.
+function renderLog(job, locale) {
+  if (!locale) return job.log;
+  const t = translator(locale);
+  const offset = job.logLength - job.log.length;
+  let result = '',
+    cursor = 0;
+  for (const { start, end, decision, error } of job.markers) {
+    if (end <= offset) continue;
+    result += job.log.slice(cursor, Math.max(0, start - offset));
+    result += decision
+      ? [
+          t.value('mode', decision.mode),
+          t.value('scope', decision.source),
+          t.message(decision.reason),
+        ].join(' · ') + '\n'
+      : t.message(error);
+    cursor = end - offset;
+  }
+  return result + job.log.slice(cursor);
+}
 export class Jobs {
-  constructor(cfg) {
+  constructor(cfg, gate) {
+    this.gate = gate;
     this.cfg = cfg;
     this.jobs = new Map();
   }
@@ -35,28 +58,63 @@ export class Jobs {
       return { name: key, ...command, executable };
     });
   }
-  start(name) {
+  start(name, authorization, parent) {
+    ensure(authorization && this.gate, 'Command permission required');
     ensure(!this.cfg.readOnly, 'Read only');
-    ensure(this.list().filter((j) => j.status === 'running').length < 4, 'At most four jobs can run');
+    ensure(
+      this.list().filter((j) => ['running', 'waiting'].includes(j.status)).length < 4,
+      'At most four jobs can run',
+    );
     const steps = this.plan(name);
-    const job = { id: uid(), name, at: now(), status: 'running', log: '', step: 0, steps: steps.length };
+    const job = {
+      id: uid(),
+      name,
+      session: authorization.session,
+      branch: authorization.branch,
+      parent,
+      decisions: [],
+      at: now(),
+      status: 'running',
+      log: '',
+      logLength: 0,
+      markers: [],
+      step: 0,
+      steps: steps.length,
+    };
     this.jobs.set(job.id, job);
     if (this.jobs.size > 40) {
       const old = [...this.jobs.values()].find((j) => j.status !== 'running');
       if (old) this.jobs.delete(old.id);
     }
-    job.finished = this.execute(job, steps);
+    job.finished = this.execute(job, steps, authorization);
     return { jobId: job.id };
   }
-  async execute(job, steps) {
-    const append = (data) => {
+  async execute(job, steps, authorization) {
+    const append = (data, marker) => {
+      if (marker) job.markers.push({ start: job.logLength, end: job.logLength + data.length, ...marker });
+      job.logLength += data.length;
       job.log = (job.log + data).slice(-96000);
     };
     try {
-      for (const step of steps) {
+      for (let i = 0; i < steps.length; i++) {
         if (job.cancelled) break;
-        job.step++;
-        append(`\n[${job.step}/${job.steps}] ${step.name}\n`);
+        job.step = i + 1;
+        job.code = undefined;
+        append('\n[' + job.step + '/' + job.steps + '] ' + steps[i].name + '\n');
+        if (i > 0) {
+          const decision = this.gate.check(job.session, job.name, i);
+          if (decision.action === 'ask') {
+            job.status = 'waiting';
+            authorization = await this.gate.wait(job, decision);
+            job.status = 'running';
+          } else authorization = decision;
+        }
+        if (job.cancelled) break;
+        // Revalidate even after an asynchronous approval. No yield between validation and spawn.
+        const { step, reason, mode, source, sandboxed } = this.gate.launch(job, authorization, steps[i]);
+        const decision = { step: step.name, reason, mode, source, sandboxed };
+        job.decisions.push(decision);
+        append(mode + ' · ' + source + ' · ' + reason + '\n', { decision });
         const child = spawn(step.executable, step.args, {
           cwd: this.cfg.root,
           env: trimmedEnv(),
@@ -87,10 +145,12 @@ export class Jobs {
       }
       job.status = job.cancelled || (job.code === 0 ? 'passed' : 'failed');
     } catch (err) {
-      append(errorText(err));
-      job.status = 'failed';
+      const error = errorText(err);
+      append(error, { error });
+      job.status = job.cancelled || 'failed';
     }
     job.ended = now();
+    this.gate.finish(job);
   }
   get(id) {
     const job = this.jobs.get(id);
@@ -98,18 +158,23 @@ export class Jobs {
     return job;
   }
   list() {
-    return [...this.jobs.values()].reverse().map(({ id, name, at, ended, status, code, step, steps }) => ({
-      id,
-      name,
-      at,
-      ended,
-      status,
-      code,
-      step,
-      steps,
-    }));
+    return [...this.jobs.values()]
+      .reverse()
+      .map(({ id, name, at, ended, status, code, step, steps, session, decisions, reviewId }) => ({
+        session,
+        decisions,
+        reviewId,
+        id,
+        name,
+        at,
+        ended,
+        status,
+        code,
+        step,
+        steps,
+      }));
   }
-  async logs(id, waitSeconds = 0) {
+  async logs(id, waitSeconds = 0, locale) {
     const job = this.get(id);
     if (waitSeconds && job.status === 'running') {
       let timer;
@@ -124,10 +189,15 @@ export class Jobs {
         clearTimeout(timer);
       }
     }
-    return { ...this.list().find((j) => j.id === id), log: job.log.slice(-32000) };
+    return { ...this.list().find((j) => j.id === id), log: renderLog(job, locale).slice(-32000) };
   }
   async stop(id, reason = 'stopped') {
     const job = this.get(id);
+    if (job.status === 'waiting') {
+      job.cancelled = reason;
+      this.gate.cancel(job);
+      await job.finished;
+    }
     const child = job.child;
     if (child?.pid && child.exitCode === null && !child.signalCode) {
       job.cancelled = reason;
@@ -151,7 +221,7 @@ export class Jobs {
   async close() {
     await Promise.allSettled(
       this.list()
-        .filter((j) => j.status === 'running')
+        .filter((j) => ['running', 'waiting'].includes(j.status))
         .map((j) => this.stop(j.id)),
     );
   }

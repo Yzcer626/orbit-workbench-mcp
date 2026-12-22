@@ -3,6 +3,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { en } from '../ui/locales/en.js';
 import { ensure, hash, inside, load } from './common.mjs';
 
 export const base = fileURLToPath(new URL('../', import.meta.url));
@@ -12,11 +13,15 @@ export const home = path.resolve(
 );
 export const defaultConfig = path.join(home, 'config.json');
 export const demoConfig = path.join(home, 'demo.json');
+// Bind saved authorizations and warm starts to this exact, validated profile.
+export const profileId = (cfg) => hash(JSON.stringify(cfg));
 export const namePattern = /^[A-Za-z][A-Za-z0-9._-]{0,49}$/;
 const port = z.number().int().min(1024).max(65535);
 const recipe = z.strictObject({
   executable: z.string().min(1).refine(path.isAbsolute, 'Use an absolute executable path'),
   args: z.array(z.string().max(2000)).max(60).default([]),
+  outside: z.boolean().default(false),
+  inputs: z.array(z.string().min(1).max(480)).max(30).default([]),
   description: z.string().max(300).default(''),
   timeoutSec: z.number().int().min(1).max(14400).default(180),
 });
@@ -24,6 +29,7 @@ const schema = z.strictObject({
   root: z.string().min(1).refine(path.isAbsolute),
   adminPort: port.default(4317),
   mcpPort: port.default(4318),
+  sandbox: z.enum(['none', 'bubblewrap']).default('none'),
   publicOrigin: z.string().default(''),
   allowPush: z.boolean().default(false),
   readOnly: z.boolean().default(false),
@@ -49,6 +55,10 @@ export function configure(raw, storage = home, filename = '') {
   ensure(
     !inside(root, storage) && !inside(root, base) && !inside(base, root),
     'Select a separate project, not Orbit, its parent, or the state folder.',
+  );
+  ensure(
+    !inside(path.join(os.homedir(), '.gemini'), root),
+    'Keep native conversation data outside projects',
   );
   ensure(!filename || !inside(root, fs.realpathSync.native(filename)), 'Keep config outside the project.');
   const state = path.join(storage, 'data', hash(root).slice(0, 24));
@@ -88,12 +98,14 @@ export function configure(raw, storage = home, filename = '') {
     ...cfg,
     root,
     state,
+    storage,
+    projectId: path.basename(state),
     filename,
     issuer: cfg.publicOrigin || `http://127.0.0.1:${cfg.mcpPort}`,
     admin: `http://127.0.0.1:${cfg.adminPort}`,
   };
 }
-export function init(root, filename = defaultConfig, demo = false) {
+export function init(root, filename = defaultConfig, demo = false, readOnly = false) {
   root = fs.realpathSync.native(root);
   ensure(!fs.existsSync(filename), 'Config already exists. Edit it locally or choose another --config.');
   const commands = {};
@@ -101,13 +113,15 @@ export function init(root, filename = defaultConfig, demo = false) {
     commands.test = {
       executable: process.execPath,
       args: ['--test', 'counter.test.mjs'],
-      description: '运行演示单元测试',
+      inputs: ['counter.mjs'],
+      description: en['recipe.demoTest'],
     };
     commands.preview = {
       executable: process.execPath,
       args: ['preview.mjs'],
+      outside: true,
       timeoutSec: 3600,
-      description: '启动演示预览 / 127.0.0.1:4320',
+      description: en['recipe.preview'],
     };
   } else {
     const npm = [
@@ -126,7 +140,7 @@ export function init(root, filename = defaultConfig, demo = false) {
           '--no-fund',
         ],
         timeoutSec: 600,
-        description: 'Install project dependencies without lifecycle scripts',
+        description: en['recipe.install'],
       };
       for (const s of ['lint', 'typecheck', 'test', 'build', 'dev', 'start', 'preview'])
         if (typeof pkg?.scripts?.[s] === 'string')
@@ -134,6 +148,7 @@ export function init(root, filename = defaultConfig, demo = false) {
             executable: process.execPath,
             args: [npm, 'run', s],
             timeoutSec: ['dev', 'start', 'preview'].includes(s) ? 3600 : 300,
+            outside: ['dev', 'start', 'preview'].includes(s),
             description: `npm run ${s}`,
           };
     }
@@ -143,7 +158,7 @@ export function init(root, filename = defaultConfig, demo = false) {
     root,
     adminPort: 4317,
     mcpPort: 4318,
-    readOnly: false,
+    readOnly,
     allowPush: false,
     publicOrigin: '',
     ignore: [],

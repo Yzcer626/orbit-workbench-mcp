@@ -4,6 +4,8 @@
 
 在本机使用 MCP Streamable HTTP 时，启动 `npm run work -- "D:\Projects\app"`，从控制台生成临时令牌并将其放进客户端的安全凭据存储。不要将令牌写入仓库。以 HTTP 为传输时服务端使用单个 `/mcp` 端点；`GET` 不提供独立事件流，已认证的 `GET` 返回 405 属于预期行为。
 
+启用 [2.1 自动重连](V2.1.md) 后，原客户端可在本机令牌的 8 小时有效期内跨服务重启继续请求；不自动签发新的本机令牌。启动、桌面操作和重连设置不是 MCP 工具。
+
 如果客户端支持 stdio，可以直接使用下面的结构（不同客户端的外层配置字段可能不同）。安装依赖后，先按 README 执行 `init`，或者用 `--config` 指定独立配置。请将路径改为自己的路径。
 
 ```json
@@ -64,6 +66,7 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 | 名称                                                | 用途                                                                                        |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `project_info`                                      | 权限、命令、工作流、预览源、当前任务、笔记                                                  |
+| `handoff_read`                                      | 无参数。只等待当前调用的本机单次交接；不能枚举会话、指定路径或传入会话 ID                   |
 | `list_files`                                        | 限定目录、深度和分页；文件夹名以 `/` 结尾                                                   |
 | `read_file` / `read_context`                        | 行号从 1 开始；后者一次最多读 8 份摘要                                                      |
 | `search_code`                                       | 字面匹配或 RE2 正则，支持目录、大小写、后缀过滤                                             |
@@ -71,7 +74,7 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 | `list_guides`                                       | 定位 AGENTS、GEMINI、CLAUDE、SKILL 和规则/工作流 Markdown；用 `read_file` 读取              |
 | `read_image` / `import_image`                       | 读取图片或审批后导入新图片，支持 PNG/JPEG/WebP/GIF                                          |
 | `export_file`                                       | 在 MCP 会话内按偏移读取允许的文件，返回 Base64 分块，不生成公开链接                         |
-| `propose_changes`                                   | 提交批量编辑，可选 `verify` 指定一个修改后自动运行的命令或工作流                            |
+| `propose_changes`                                   | 提交批量编辑，可选 `verify` 指定写入后单独判断权限的预设或工作流                            |
 | `review_list` / `review_status`                     | 查询本进程最近的审批记录；可等待最多 20 秒                                                  |
 | `checkpoint_list` / `checkpoint_restore`            | 最近 40 个检查点摘要、申请反向修改，不覆盖更新过的文件                                      |
 | `git_inspect` / `git_change`                        | 状态、历史、差异、分支和需审批的 Git 操作；必须选择仓库根目录                               |
@@ -109,9 +112,9 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 }
 ```
 
-3. 返回的 `id` 是审批 ID，不是任务 ID。模型不能批准自己的提议。在本机核对差异和命令，批准或拒绝。审批请求最多保留 10 分钟。
-4. `review_status` 状态为 `done` 时，编辑结果包含 `checkpoint`。如果配置了 `verify`，还应检查 `jobId` 或 `verificationError`。用 `job_logs` 查到 `passed` 才算测试通过。命令失败并不意味着自动回滚，先保留现场，必要时用 `checkpoint_restore`。
-5. `job_start` 提交 `preview` 并获批后，检查服务日志再调用 `browser_test`：
+3. 返回的 `id` 是审批 ID，不是任务 ID。模型不能批准自己的提议。先在本机核对文件差异。批准文件并不批准命令；拒绝文件则不创建关联任务。审批请求最多保留 10 分钟。
+4. `review_status` 状态为 `done` 时，编辑结果包含 `checkpoint`。如果配置了 `verify`，先检查 `verificationError` 和 `verification`。`pending` 表示尚未启动，使用 `result.verificationReviewId` 跟踪关联命令，不要重复提交。获准后用 `result.jobId` 读取 `job_logs`。工作流每步单独判定；`waiting` 时用 `reviewId` 等候本机确认。只有 `passed` 且 `code: 0` 才算测试通过。命令失败并不意味着自动回滚，先保留现场，必要时用 `checkpoint_restore`。
+5. `job_start` 只接受 `name`，拒绝外加参数。提交 `preview` 后，按策略可能直接返回 `done` 或需要本机审批。实际启动后，检查服务日志再调用 `browser_test`：
 
 ```json
 {

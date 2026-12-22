@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -8,6 +9,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fixture } from './fixture.mjs';
 import { serve } from '../src/http.mjs';
+import { launch } from '../src/browser.mjs';
 import { token } from '../src/common.mjs';
 import { base } from '../src/config.mjs';
 
@@ -39,7 +41,7 @@ test('Streamable HTTP client → review → local approval → file → restore,
   const client = await connect(cfg.issuer, value);
   t.after(() => client.close());
   const list = await client.listTools();
-  assert.equal(list.tools.length, 24);
+  assert.equal(list.tools.length, 25);
   assert.ok(list.tools.some((x) => x.name === 'propose_changes'));
   assert.equal((await client.listPrompts()).prompts.length, 3);
   assert.equal((await client.listResources()).resources[0].uri, 'orbit://project/info');
@@ -70,9 +72,7 @@ test('Streamable HTTP client → review → local approval → file → restore,
     401,
   );
 });
-test('OAuth metadata, registration, one-time operator pairing, PKCE, refresh and revocation with SDK client', async (t) => {
-  const { cfg, admin } = await start(t);
-  const endpoint = cfg.issuer;
+async function authorization(endpoint) {
   const metadata = await (await fetch(endpoint + '/.well-known/oauth-protected-resource/mcp')).json();
   assert.equal(metadata.resource, endpoint + '/mcp');
   const auth = await (await fetch(endpoint + '/.well-known/oauth-authorization-server')).json();
@@ -102,11 +102,137 @@ test('OAuth metadata, registration, one-time operator pairing, PKCE, refresh and
     state: 'test-flow',
     scope: 'mcp',
   });
+  return { metadata, auth, redirect_uri, client_id, verifier, query };
+}
+
+test(
+  'native browser form keeps the correct origin and reaches a third origin through the callback',
+  { skip: process.env.ORBIT_BROWSER_TEST !== '1' },
+  async (t) => {
+    const { cfg, admin, service } = await start(t, { readOnly: true });
+    const { auth, query, redirect_uri } = await authorization(cfg.issuer);
+    const local = async (handler) => {
+      const server = createServer(handler);
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      t.after(() => server.close());
+      return 'http://127.0.0.1:' + server.address().port;
+    };
+    const end = await local((_req, res) => res.end('Returned'));
+    const calls = [];
+    const callback = await local((req, res) => {
+      const params = new URL(req.url, callback).searchParams;
+      calls.push({
+        method: req.method,
+        referer: req.headers.referer,
+        state: params.get('state'),
+        hasCode: !!params.get('code'),
+      });
+      res.writeHead(302, { location: end + '/done' }).end();
+    });
+    // Replace the validated target before any browser response. The browser follows
+    // the full chain with its real CSP and headers; nothing is ever sent to Google.
+    const consent = service.auth.consent.bind(service.auth);
+    let destination;
+    t.mock.method(service.auth, 'consent', (...args) => {
+      const result = consent(...args);
+      const url = new URL(result.location);
+      destination = url.origin + url.pathname;
+      return { ...result, location: callback + url.pathname + url.search };
+    });
+    const browser = await launch('auto');
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(7000);
+    await page.goto(auth.authorization_endpoint + '?' + query);
+    const { value } = await (await admin('auth/pair', 'POST')).json();
+    await page.locator('input[name=pair]').fill(value);
+    const response = page.waitForResponse(cfg.issuer + '/consent');
+    await page.locator('form button').click();
+    const submission = await response;
+    assert.equal(submission.status(), 200);
+    assert.equal(await submission.request().headerValue('origin'), cfg.issuer);
+    assert.equal(await submission.request().headerValue('referer'), cfg.issuer + '/');
+    assert.equal(await submission.headerValue('referrer-policy'), 'no-referrer');
+    assert.equal(destination, redirect_uri);
+    await page.waitForURL(end + '/done');
+    assert.deepEqual(calls, [{ method: 'GET', referer: undefined, state: 'test-flow', hasCode: true }]);
+  },
+);
+
+test('HTML return uses only the registered callback, preserves state and rejects resubmission', async (t) => {
+  const { cfg, admin } = await start(t, { readOnly: true });
+  const { auth, query, redirect_uri } = await authorization(cfg.issuer);
+  const state = 'link & quotes " <> ;#%';
+  query.set('state', state);
+  const page = await fetch(auth.authorization_endpoint + '?' + query);
+  assert.match(page.headers.get('content-security-policy'), /form-action 'self'$/);
+  const nonce = (await page.text()).match(/name="nonce" value="([\w-]+)"/)[1];
+  const { value } = await (await admin('auth/pair', 'POST')).json();
+  const submit = () =>
+    fetch(cfg.issuer + '/consent', {
+      method: 'POST',
+      headers: { origin: cfg.issuer, accept: 'text/html,application/xhtml+xml,*/*;q=0.8' },
+      body: new URLSearchParams({ nonce, pair: value, redirect_uri: 'https://invalid.example.org/' }),
+      redirect: 'manual',
+    });
+  const response = await submit();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('location'), null);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+  assert.match(response.headers.get('content-security-policy'), /default-src 'none'.*form-action 'none'/);
+  const html = await response.text();
+  assert.doesNotMatch(html, /<script|<form|invalid\.example/);
+  assert.ok(!html.includes(value) && !html.includes(nonce));
+  const link = html.match(/<a rel="noreferrer" href="([^"]+)"/)[1];
+  assert.ok(html.includes('content="0;url=' + link + '"'));
+  const target = new URL(link.replaceAll('&#38;', '&'));
+  assert.equal(target.origin + target.pathname, redirect_uri);
+  assert.equal(target.searchParams.get('state'), state);
+  assert.ok(target.searchParams.get('code'));
+  const replay = await submit();
+  assert.equal(replay.status, 403);
+  assert.equal(replay.headers.has('location'), false);
+  const text = await replay.text();
+  assert.match(text, /不要刷新或重复提交/);
+  assert.ok(!text.includes(target.searchParams.get('code')));
+});
+
+test('OAuth metadata, registration, one-time operator pairing, PKCE, refresh and revocation with SDK client', async (t) => {
+  const { cfg, admin, service } = await start(t);
+  const endpoint = cfg.issuer;
+  const { metadata, auth, redirect_uri, client_id, verifier, query } = await authorization(endpoint);
   const page = await fetch(auth.authorization_endpoint + '?' + query, { redirect: 'manual' });
   assert.equal(page.status, 200);
+  assert.equal(page.headers.get('referrer-policy'), 'strict-origin');
   const form = await page.text();
+  assert.match(form, /<html lang="zh-CN">/);
+  assert.match(form, /授权并返回 Gemini/);
+  assert.doesNotMatch(form, /READ ONLY|LOCAL PERMISSIONS|Turbo/);
+  const saved = await fetch(cfg.admin + '/api/preferences', {
+    method: 'POST',
+    headers: { 'x-orbit-admin': service.key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ locale: 'en' }),
+  });
+  assert.ok(saved.ok);
+  const english = await (
+    await fetch(auth.authorization_endpoint + '?' + query, { redirect: 'manual' })
+  ).text();
+  assert.match(english, /<html lang="en">/);
+  assert.match(english, /Authorize and return to Gemini/);
+  assert.doesNotMatch(english, /\p{Script=Han}/u);
   const nonce = form.match(/name="nonce" value="([\w-]+)"/)[1];
   const { value } = await (await admin('auth/pair', 'POST')).json();
+  for (const origin of [undefined, 'null', 'https://gemini.google.com', 'https://other.example.org']) {
+    const denied = await fetch(endpoint + '/consent', {
+      method: 'POST',
+      headers: origin ? { origin } : {},
+      body: new URLSearchParams({ nonce, pair: value }),
+      redirect: 'manual',
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.has('location'), false);
+  }
   const response = await fetch(endpoint + '/consent', {
     method: 'POST',
     headers: { Origin: endpoint },
@@ -114,6 +240,7 @@ test('OAuth metadata, registration, one-time operator pairing, PKCE, refresh and
     redirect: 'manual',
   });
   assert.equal(response.status, 303);
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
   const callback = new URL(response.headers.get('location'));
   assert.equal(callback.searchParams.get('state'), 'test-flow');
   const exchange = (body) =>

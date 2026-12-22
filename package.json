@@ -1,6 +1,6 @@
 {
   "name": "orbit-workbench-mcp",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "description": "A local-first coding workbench for Gemini and MCP clients: reviewed edits, checkpoints, jobs, TypeScript intelligence and browser QA.",
   "private": true,
   "type": "module",
@@ -8,8 +8,15 @@
     "node": ">=22.18.0"
   },
   "scripts": {
+    "launch": "node src/cli.mjs launch",
+    "check:gemini": "node scripts/check-gemini.mjs",
+    "check:antigravity": "node scripts/check-antigravity.mjs",
     "start": "node src/cli.mjs serve",
     "demo": "node src/cli.mjs demo",
+    "panel": "node scripts/panel.mjs",
+    "gemini": "node src/cli.mjs gemini",
+    "setup": "node src/cli.mjs setup",
+    "stop": "node src/cli.mjs stop",
     "work": "node src/cli.mjs work",
     "console": "node src/cli.mjs console",
     "stdio": "node src/cli.mjs stdio",

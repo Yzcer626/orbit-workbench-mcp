@@ -1,0 +1,90 @@
+// A real endpoint preflight, not a client: never register, pair or refresh on Gemini's behalf.
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { getConfig, home } from '../src/config.mjs';
+import { runningProfile } from '../src/startup.mjs';
+
+async function discovery(origin) {
+  // Keep the private console capability entirely out of this request path.
+  const check = async (route, validate, method = 'GET') => {
+    try {
+      const res = await fetch(origin + route, {
+        method,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (method === 'POST') {
+        await res.body?.cancel();
+        return res.status === 401 && validate(res.headers.get('www-authenticate') || '');
+      }
+      return res.status === 200 && validate(await res.json());
+    } catch {
+      return false;
+    }
+  };
+  const resource = '/.well-known/oauth-protected-resource/mcp';
+  const matches = (url) => url === origin || url === origin + '/';
+  const supports = (list, value) => Array.isArray(list) && list.includes(value);
+  return {
+    health: await check('/health', (data) => data.ok === true),
+    resource: await check(
+      resource,
+      (data) => data.resource === origin + '/mcp' && data.authorization_servers.some(matches),
+    ),
+    oauth: await check(
+      '/.well-known/oauth-authorization-server',
+      (data) =>
+        matches(data.issuer) &&
+        data.authorization_endpoint === origin + '/authorize' &&
+        data.token_endpoint === origin + '/token' &&
+        data.registration_endpoint === origin + '/register' &&
+        supports(data.response_types_supported, 'code') &&
+        supports(data.scopes_supported, 'mcp') &&
+        supports(data.grant_types_supported, 'authorization_code') &&
+        supports(data.grant_types_supported, 'refresh_token') &&
+        supports(data.code_challenge_methods_supported, 'S256'),
+    ),
+    challenge: await check(
+      '/mcp',
+      (value) =>
+        /^Bearer\s/i.test(value) &&
+        value.includes('resource_metadata=' + JSON.stringify(origin + resource)),
+      'POST',
+    ),
+  };
+}
+
+try {
+  const { values } = parseArgs({ options: { config: { type: 'string' } } });
+  const cfg = getConfig(values.config ? path.resolve(values.config) : path.join(home, 'gemini-demo.json'));
+  if (!cfg.readOnly || cfg.allowPush) throw new Error();
+  const running = await runningProfile(cfg, path.join(home, `console-${cfg.adminPort}.txt`));
+  if (!running) throw new Error();
+  const { connection, evidence } = running.state;
+  const { reconnect, authorized, restored, state } = connection;
+  const checks = await discovery(cfg.issuer);
+  console.log(
+    JSON.stringify(
+      {
+        checkedAt: new Date().toISOString(),
+        preflight: cfg.publicOrigin ? 'https' : 'loopback-only',
+        projectId: cfg.projectId,
+        checks,
+        reconnect,
+        authorized,
+        restored,
+        state,
+        evidence: evidence ?? null,
+      },
+      null,
+      2,
+    ),
+  );
+  if (!Object.values(checks).every(Boolean)) process.exitCode = 1;
+  else if (!cfg.publicOrigin || !reconnect || !Array.isArray(evidence)) process.exitCode = 2;
+} catch {
+  console.error(
+    'Expected a running read-only Orbit demo with allowPush disabled. Check --config and ORBIT_HOME.',
+  );
+  process.exitCode = 1;
+}

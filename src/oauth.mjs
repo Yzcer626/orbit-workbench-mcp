@@ -12,7 +12,13 @@ import {
   InvalidTargetError,
   InvalidTokenError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { token, ensure } from './common.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { base } from './config.mjs';
+import { preferredLocale } from './preferences.mjs';
+import { translator } from '../ui/i18n.js';
+import { token, ensure, uid, hash } from './common.mjs';
+import { GrantCache, officialRedirect } from './grants.mjs';
 
 export function sameSecret(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -22,19 +28,21 @@ export function sameSecret(a, b) {
 }
 const epoch = () => Math.floor(Date.now() / 1000);
 const valid = (entry) => entry && entry.expiresAt > epoch();
-const officialRedirect = (raw) =>
-  /^https:\/\/oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com\/[ra]\/[A-Za-z0-9._~-]+$/.test(
-    raw,
-  ) && new URL(raw).href === raw;
 const safe = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 export class Provider {
-  constructor(cfg) {
+  constructor(cfg, w, reconnect = false) {
+    this.w = w;
     this.cfg = cfg;
     this.resource = new URL('/mcp', cfg.issuer);
     this.clients = new Map();
     this.sessions = new Map();
-    this.access = new Map();
-    this.refresh = new Map();
+    this.cache = new GrantCache(cfg);
+    this.reconnect = reconnect;
+    this.families = new Set();
+    this.evidence = [];
+    this.grantNumber = 0;
+    this.refreshed = new WeakSet();
+    this.reason = 'empty';
     this.codes = new Map();
     this.clientsStore = {
       getClient: (key) => this.clients.get(key),
@@ -48,18 +56,120 @@ export class Provider {
             'Only official Google Connected Apps callbacks are accepted',
           );
         if (this.clients.size >= 100) throw new InvalidClientMetadataError('Registration limit reached');
-        this.clients.set(client.client_id, client);
+        const { client_id, redirect_uris, client_secret, client_secret_expires_at } = client;
+        this.clients.set(client_id, {
+          client_id,
+          redirect_uris,
+          client_secret: client_secret && hash(client_secret),
+          client_secret_expires_at,
+        });
+        this.observe('registered', client_id);
         return client;
       },
     };
   }
+  // Local, process-only evidence. A DCR client tag correlates restarts, not a Google identity.
+  // Never pass request bodies, OAuth responses, tool arguments or session IDs here.
+  observe(event, clientId, grant, fields) {
+    if (!this.cfg.publicOrigin || clientId === 'local') return;
+    this.evidence.push({
+      at: new Date().toISOString(),
+      event,
+      ...(clientId && { client: hash(clientId).slice(0, 16) }),
+      ...(grant && { grant: grant.number, restored: !!grant.restored }),
+      ...fields,
+    });
+    if (this.evidence.length > 64) this.evidence.shift();
+  }
+  restore() {
+    if (!this.reconnect) return this.cache.clear();
+    const data = this.cache.read();
+    if (!data) return;
+    if (data.reason) {
+      this.reason = data.reason;
+      return;
+    }
+    for (const client of data.clients) this.clients.set(client.client_id, client);
+    // Restore authorizations, not session overrides, pending reviews or handoffs.
+    for (const grant of data.grants)
+      this.families.add({ ...grant, number: ++this.grantNumber, restored: true, sessionId: uid() });
+    this.prune();
+    for (const grant of this.families) this.observe('restored', grant.clientId, grant);
+  }
+  status() {
+    const grants = [...this.families];
+    const lastRequest = Math.max(0, ...grants.map((g) => g.lastRequest || 0));
+    const restored = grants.filter((g) => g.restored).length;
+    return {
+      reconnect: this.reconnect,
+      authorized: grants.length,
+      restored,
+      lastRequest,
+      expiresAt: grants.length ? Math.min(...grants.map((g) => g.expiresAt)) : null,
+      state: lastRequest ? 'received' : restored ? 'restored' : grants.length ? 'ready' : this.reason,
+    };
+  }
+  persist() {
+    if (!this.reconnect) return;
+    try {
+      this.cache.write(this.clients, this.families);
+    } catch {
+      // Never acknowledge an issuance/rotation if its durable state is uncertain.
+      this.reset();
+      this.reason = 'invalid';
+      throw new Error('Cannot save MCP grants');
+    }
+  }
   reset() {
-    for (const map of [this.sessions, this.access, this.refresh, this.codes]) map.clear();
+    this.dispose();
+    this.reason = 'revoked';
+    this.cache.clear();
+  }
+  dispose() {
+    for (const record of this.families) this.w?.endSession(record.sessionId);
+    for (const map of [this.sessions, this.families, this.codes]) map.clear();
+    this.evidence.length = 0;
     this.pairing = null;
   }
   prune() {
-    for (const map of [this.sessions, this.access, this.refresh, this.codes])
+    for (const map of [this.sessions, this.codes])
       for (const [key, item] of map) if (!valid(item)) map.delete(key);
+    for (const [id, client] of this.clients)
+      if (client.client_secret_expires_at && client.client_secret_expires_at <= epoch())
+        this.clients.delete(id);
+    let dirty = false;
+    for (const record of this.families) {
+      if (!valid(record)) {
+        this.families.delete(record);
+        this.w?.endSession(record.sessionId);
+        this.reason = 'expired';
+        dirty = true;
+      } else {
+        const kept = record.access.filter(([, until]) => until > epoch());
+        if (kept.length !== record.access.length) {
+          record.access = kept;
+          dirty = true;
+        }
+      }
+    }
+    if (dirty) this.persist();
+  }
+  begin(clientId, expiresAt, refresh = null) {
+    this.prune();
+    ensure(this.families.size < 100 && expiresAt > epoch(), 'Authorization unavailable');
+    const sessionId = uid();
+    const grant = {
+      clientId,
+      expiresAt,
+      refresh,
+      sessionId,
+      number: ++this.grantNumber,
+      access: [],
+      spent: [],
+    };
+    this.families.add(grant);
+    this.w?.openSession(sessionId, clientId === 'local' ? 'Local MCP' : 'Gemini OAuth');
+    return grant;
   }
   makePairing() {
     this.pairing = { value: token(), expiresAt: epoch() + 300 };
@@ -70,7 +180,8 @@ export class Provider {
     this.prune();
     const value = token(),
       expiresAt = epoch() + 8 * 3600;
-    this.access.set(value, { clientId: 'local', expiresAt });
+    this.begin('local', expiresAt).access.push([hash(value), expiresAt]);
+    this.persist();
     return { value, expiresAt };
   }
   check(resource, scopes) {
@@ -87,17 +198,29 @@ export class Provider {
       !/^[\w-]{43}$/.test(params.codeChallenge)
     )
       throw new InvalidGrantError('Invalid callback or challenge');
+    const t = translator(preferredLocale(this.cfg.storage));
     const nonce = token();
     this.sessions.set(nonce, { ...params, clientId: client.client_id, expiresAt: epoch() + 300 });
+    // A native form POST from a no-referrer document sends Origin: null.
+    // Preserve the exact origin, not the OAuth query. The return page keeps no-referrer.
+    res.set('Referrer-Policy', 'strict-origin');
     res.set(
       'Content-Security-Policy',
-      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://oauth-redirect.googleusercontent.com https://oauth-redirect-test.googleusercontent.com https://oauth-redirect-sandbox.googleusercontent.com",
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     );
-    res
-      .type('html')
-      .send(
-        `<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>连接 Orbit</title><style>body{font:16px/1.7 system-ui;background:#f4f6f9;color:#163343;margin:10vh auto;padding:24px;max-width:480px}section{background:white;padding:30px;border:1px solid #dde4ec;border-radius:18px}b{color:#007968}input,button{box-sizing:border-box;width:100%;border-radius:10px;padding:14px;font:inherit;border:1px solid #b7c6ca}button{margin-top:18px;color:white;background:#006b60}code{overflow-wrap:anywhere}</style><section><b>ORBIT / MCP</b><h1>允许 Gemini 连接工作区？</h1><p>授权后，客户端可读取允许的项目文件、日志和笔记。改动、运行命令和浏览器操作仍须本机审批。</p><p>仅在你刚刚发起连接并核对回调后继续。</p><code>${safe(params.redirectUri)}</code><form method="post" action="/consent"><input type="hidden" name="nonce" value="${nonce}"><p>从本机控制台获取一次性配对码（5 分钟有效）</p><input name="pair" required type="password" autocomplete="off" placeholder="一次性配对码"><button>授权并返回 Gemini</button></form><p>不同意请关闭此页。不要把配对码发给模型。</p></section></html>`,
-      );
+    res.type('html').send(
+      `<!doctype html><html lang="${t.locale}"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t('pair.title')}</title>
+<style>${fs.readFileSync(path.join(base, 'ui', 'style.css'), 'utf8')}</style>
+<body class="pair"><section><small>ORBIT / MCP · ${t(this.cfg.readOnly ? 'readOnly' : 'localPermissions')}</small>
+<h1>${safe(t('pair.prompt', { project: path.basename(this.cfg.root) }))}</h1>
+<p>${t('field.project')} · ${safe(this.cfg.projectId)}</p>
+<p>${t('pair.read')} ${t(this.cfg.readOnly ? 'pair.readOnly' : 'pair.write')}</p>
+<p>${t(this.reconnect ? 'pair.remember' : 'pair.temporary')}</p>
+<p>${t('pair.check')}</p><code>${safe(params.redirectUri)}</code>
+<form method="post" action="/consent"><input type="hidden" name="nonce" value="${nonce}">
+<p>${t('pair.code')}</p><input name="pair" required type="password" autocomplete="off" placeholder="${t('pairingCode')}">
+<button>${t('pair.submit')}</button></form><p>${t('pair.cancel')}</p></section></html>`,
+    );
   }
   consent(nonce, pair) {
     const session = this.sessions.get(nonce);
@@ -112,7 +235,7 @@ export class Provider {
     const url = new URL(session.redirectUri);
     url.searchParams.set('code', code);
     if (session.state !== undefined) url.searchParams.set('state', session.state);
-    return url.href;
+    return { location: url.href, clientId: session.clientId };
   }
   grant(map, key, client) {
     const data = map.get(key);
@@ -129,46 +252,114 @@ export class Provider {
     this.check(resource);
     if (redirect !== item.redirectUri) throw new InvalidGrantError('Redirect mismatch');
     const link = token();
-    const expiresAt = epoch() + 24 * 3600;
-    this.refresh.set(link, { clientId: client.client_id, expiresAt });
-    return this.issue(client.client_id, link, expiresAt);
+    const days = this.reconnect ? (client.client_secret ? 7 : 30) : 1;
+    const until = Math.min(epoch() + days * 86400, client.client_secret_expires_at || Infinity);
+    return this.issue(this.begin(client.client_id, until, hash(link)), link);
   }
-  issue(clientId, link, max) {
-    this.prune();
-    const session = token(),
-      expiresAt = Math.min(max, epoch() + 3600);
-    this.access.set(session, { clientId, link, expiresAt });
+  issue(record, link, refreshed = false) {
+    const access_token = token(),
+      expiresAt = Math.min(record.expiresAt, epoch() + 3600);
+    const entry = [hash(access_token), expiresAt];
+    record.access.push(entry);
+    this.persist();
+    if (refreshed) this.refreshed.add(entry);
+    this.observe(refreshed ? 'refresh_token' : 'authorization_code', record.clientId, record, {
+      accessExpiresAt: new Date(expiresAt * 1000).toISOString(),
+    });
     return {
-      access_token: session,
+      access_token,
       token_type: 'Bearer',
       expires_in: expiresAt - epoch(),
       refresh_token: link,
       scope: 'mcp',
     };
   }
+  remove(record) {
+    this.families.delete(record);
+    this.w?.endSession(record.sessionId);
+    this.reason = 'revoked';
+    this.persist();
+  }
   async exchangeRefreshToken(client, link, scopes, resource) {
     this.check(resource, scopes);
-    const record = this.grant(this.refresh, link, client);
-    return this.issue(client.client_id, link, record.expiresAt);
+    this.prune();
+    const key = hash(link);
+    for (const record of this.families) {
+      if (record.clientId !== client.client_id) continue;
+      if (record.spent.includes(key)) {
+        this.remove(record);
+        break;
+      }
+      if (record.refresh !== key) continue;
+      // Public clients rotate; replay invalidates the whole authorization. DCR
+      // confidential clients authenticate separately and may reuse the refresh token.
+      if (!client.client_secret) {
+        record.spent.push(key);
+        link = token();
+        record.refresh = hash(link);
+      } else if (this.reconnect) {
+        // An inactive confidential grant ages out before the SDK's 30-day DCR secret.
+        record.expiresAt = Math.min(epoch() + 7 * 86400, client.client_secret_expires_at);
+      }
+      return this.issue(record, link, true);
+    }
+    throw new InvalidGrantError('Invalid or expired grant');
   }
   async revokeToken(client, request) {
-    const entry = this.access.get(request.token) || this.refresh.get(request.token);
-    if (!entry || entry.clientId !== client.client_id) return;
-    const link = entry.link || request.token;
-    this.refresh.delete(link);
-    for (const [key, data] of this.access) if (data.link === link) this.access.delete(key);
+    const key = hash(request.token);
+    for (const record of this.families) {
+      if (record.clientId !== client.client_id) continue;
+      if (
+        record.refresh === key ||
+        record.spent.includes(key) ||
+        record.access.some(([digest]) => digest === key)
+      )
+        return this.remove(record);
+    }
   }
   async verifyAccessToken(value) {
-    const data = this.access.get(value);
-    if (!valid(data)) throw new InvalidTokenError('Invalid or expired token');
-    return {
-      clientId: data.clientId,
-      token: value,
-      scopes: ['mcp'],
-      resource: this.resource,
-      expiresAt: data.expiresAt,
-    };
+    const key = hash(value);
+    for (const record of this.families) {
+      if (!valid(record)) continue;
+      const entry = record.access.find(([digest, until]) => digest === key && until > epoch());
+      if (!entry) continue;
+      const { clientId, sessionId } = record;
+      this.w?.openSession(sessionId, clientId === 'local' ? 'Local MCP' : 'Gemini OAuth');
+      return {
+        clientId,
+        token: value,
+        extra: { sessionId, refreshedHere: this.refreshed.has(entry) },
+        scopes: ['mcp'],
+        resource: this.resource,
+        expiresAt: entry[1],
+      };
+    }
+    throw new InvalidTokenError('Invalid or expired token');
   }
+  received({ sessionId, refreshedHere }, tool) {
+    for (const grant of this.families) {
+      if (grant.sessionId !== sessionId) continue;
+      grant.lastRequest = Date.now();
+      if (tool === 'project_info') this.observe(tool, grant.clientId, grant, { refreshedHere });
+    }
+  }
+}
+// A browser can apply form-action to the whole 303 → Google → Gemini chain.
+// End the POST on our own origin; start a separate GET from a script-free page.
+// Only use the provider's registered and validated target, never a submitted URL.
+function returnToGemini(res, location, t) {
+  const target = safe(location);
+  res.set(
+    'Content-Security-Policy',
+    "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  );
+  res.type('html').send(
+    `<!doctype html><html lang="${t.locale}"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${t('pair.title')}</title><meta http-equiv="refresh" content="0;url=${target}"></head>
+<body><main><h1>${t('pair.returning')}</h1><p>${t('pair.once')}</p>
+<a rel="noreferrer" href="${target}">${t('pair.continue')}</a></main></body></html>`,
+  );
 }
 export function mountAuth(app, provider) {
   const issuerUrl = new URL(provider.cfg.issuer);
@@ -179,6 +370,35 @@ export function mountAuth(app, provider) {
       authorization_servers: [issuerUrl.href],
       scopes_supported: ['mcp'],
     }),
+  );
+  // A failed exchange is different from a browser that never completed the callback.
+  // Record only a known client tag and fixed categories; no headers, bodies or errors.
+  app.post('/token', (req, res, next) => {
+    res.once('finish', () => {
+      if (res.statusCode < 400) return;
+      const client = provider.clients.get(req.body?.client_id);
+      provider.observe('token_rejected', client?.client_id, undefined, {
+        status: res.statusCode,
+        stage: req.client ? 'grant' : 'client',
+        method: /^Basic\s/i.test(req.headers.authorization || '')
+          ? 'basic'
+          : typeof req.body?.client_secret === 'string'
+            ? 'post'
+            : 'other',
+      });
+    });
+    next();
+  });
+  // Match SDK client_secret_post authentication against a verifier, not plaintext.
+  // Both SDK routes parse the same non-inflated form; a supplied digest is hashed too.
+  app.use(
+    ['/token', '/revoke'],
+    express.urlencoded({ extended: false, inflate: false }),
+    (req, _res, next) => {
+      if (typeof req.body?.client_secret === 'string')
+        req.body.client_secret = hash(req.body.client_secret);
+      next();
+    },
   );
   app.use(
     mcpAuthRouter({
@@ -195,9 +415,20 @@ export function mountAuth(app, provider) {
     (req, res) => {
       if (req.headers.origin !== issuerUrl.origin) return res.sendStatus(403);
       try {
-        res.redirect(303, provider.consent(req.body.nonce, req.body.pair));
+        const { location, clientId } = provider.consent(req.body.nonce, req.body.pair);
+        res.vary('Accept');
+        const html = req.accepts('text/plain', 'text/html') === 'text/html';
+        res.once('finish', () => {
+          if (res.statusCode === (html ? 200 : 303))
+            provider.observe('redirect', clientId, undefined, { via: html ? 'page' : '303' });
+        });
+        if (html) return returnToGemini(res, location, translator(preferredLocale(provider.cfg.storage)));
+        res.redirect(303, location);
       } catch {
-        res.status(403).send('Invalid or expired pairing. Restart linking.');
+        res
+          .status(403)
+          .type('text')
+          .send(translator(preferredLocale(provider.cfg.storage))('pair.failed'));
       }
     },
   );

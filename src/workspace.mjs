@@ -6,7 +6,7 @@ import { createTwoFilesPatch } from 'diff';
 import { atomic, clip, ensure, hash, inside, load, now, save, uid } from './common.mjs';
 
 const deny =
-  /^(?:\.git|\.hg|\.svn|\.ssh|\.gnupg|\.aws|\.azure|\.docker|\.kube|\.config|\.npmrc|\.netrc|_netrc|\.pypirc|\.yarnrc.*|\.env.*|\.gitconfig|\.git-credentials|\.orbit.*|node_modules|vendor|\.venv|venv|__pycache__|\.next|dist|build|coverage|\.cache|target|\.idea|\.vscode|\.vs|\.DS_Store|Thumbs\.db|id_(?:rsa|ed25519|ecdsa|dsa).*|.*\.(?:pem|key|pfx|p12|jks|keystore|kdbx|der|crt|sqlite3?|db)|.*(?:secret|credential|private[-_]?key|service[-_]?account|access[-_]?token).*|auth\.json|config\.local\..*|.*\.local\..*)$/i;
+  /^(?:transcript\.jsonl|\.system_generated|\.gemini|\.git|\.hg|\.svn|\.ssh|\.gnupg|\.aws|\.azure|\.docker|\.kube|\.config|\.npmrc|\.netrc|_netrc|\.pypirc|\.yarnrc.*|\.env.*|\.gitconfig|\.git-credentials|\.orbit.*|node_modules|vendor|\.venv|venv|__pycache__|\.next|dist|build|coverage|\.cache|target|\.idea|\.vscode|\.vs|\.DS_Store|Thumbs\.db|id_(?:rsa|ed25519|ecdsa|dsa).*|.*\.(?:pem|key|pfx|p12|jks|keystore|kdbx|der|crt|sqlite3?|db)|.*(?:secret|credential|private[-_]?key|service[-_]?account|access[-_]?token).*|auth\.json|config\.local\..*|.*\.local\..*)$/i;
 const invalid =
   /[<>:"|?*~\\\x00-\x1f\x7f\u202A-\u202E\u2066-\u2069]|[. ]$|^(?:aux|con|nul|prn|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i;
 const protectedWrite =
@@ -266,7 +266,7 @@ export class Workspace {
       atomic(file, after, c.mode ?? 0o644);
     }
   }
-  apply(plan, title) {
+  apply(plan, title, { restoreId, importPath } = {}) {
     ensure(!this.cfg.readOnly, 'Read only');
     const id = uid();
     const file = path.join(this.checkpoints, id + '.json');
@@ -276,7 +276,7 @@ export class Workspace {
       c.mode ??= fileInfo(abs) ? fileInfo(abs).mode & 0o777 : 0o600;
       return { path: c.path, before: encoded(c.before), mode: c.mode, afterHash: stamp(c.after) };
     });
-    const record = { id, title, at: now(), status: 'prepared', files };
+    const record = { id, title, restoreId, importPath, at: now(), status: 'prepared', files };
     save(file, record);
     const done = [];
     try {

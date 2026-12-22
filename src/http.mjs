@@ -1,9 +1,16 @@
+import net from 'node:net';
+import fs from 'node:fs';
+import { hash, save, load } from './common.mjs';
+import { Startup, pinProfile } from './startup.mjs';
+import { diagnostics } from './system.mjs';
 import express from 'express';
 import path from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { buildMcp } from './mcp.mjs';
 import { Provider, mountAuth, sameSecret } from './oauth.mjs';
 import { base } from './config.mjs';
+import { preferredLocale, saveLocale } from './preferences.mjs';
+import { supportedLocale, translator } from '../ui/i18n.js';
 import { token, ensure, errorText } from './common.mjs';
 
 function appBase() {
@@ -43,12 +50,23 @@ function rpcApp(w, auth) {
   const check = mountAuth(app, auth);
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.post('/mcp', check, express.json({ limit: '2500kb', inflate: false }), async (req, res) => {
-    const api = buildMcp(w);
+    const session = req.auth.extra.sessionId;
+    ensure(w.sessions.has(session), 'Session expired');
+    // HTTP 200 alone includes discovery, JSON-RPC errors and failed tool calls.
+    let tool;
+    res.once('finish', () => {
+      if (res.statusCode >= 200 && res.statusCode < 300)
+        auth.received(req.auth.extra, res.statusCode === 200 ? tool : undefined);
+    });
+    const api = buildMcp(w, session, (name) => {
+      tool = name;
+    });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
     res.once('close', () => {
+      if (!res.writableEnded && req.body?.params?.name === 'handoff_read') w.history.cancel(session);
       api.close().catch(() => {});
     });
     await api.connect(transport);
@@ -60,7 +78,7 @@ function rpcApp(w, auth) {
   });
   return app;
 }
-function adminApp(w, key, auth, stdio) {
+function adminApp(w, key, auth, stdio, panel, stop, startup) {
   const app = appBase();
   const expected = new URL(w.cfg.admin);
   app.use((req, res, next) => {
@@ -72,19 +90,108 @@ function adminApp(w, key, auth, stdio) {
       return res.sendStatus(403);
     next();
   });
+  app.get('/panel/status', (req, res) => {
+    if (!panel.key || !sameSecret(req.get('x-orbit-panel'), panel.key)) return res.sendStatus(401);
+    const { projectId, root, remote, readOnly, reviews, jobs, sessions, artifacts } = w.state();
+    const chosen = sessions.find((s) => s.id === panel.session);
+    if (!chosen) return res.sendStatus(403);
+    res.json({
+      projectId,
+      locale: preferredLocale(w.cfg.storage),
+      project: path.basename(root),
+      remote,
+      readOnly,
+      permissions: chosen.permissions,
+      reviews: reviews
+        .slice(0, 18)
+        .map(({ id, kind, at, status, verification }) => ({ id, kind, at, status, verification })),
+      jobs,
+      artifacts: artifacts.map(({ kind, at }) => ({ kind, at })),
+      checkpoints: w.ws.list().map(({ id, status, at }) => ({ id, status, at })),
+      selected: chosen.branch ? { id: chosen.branch.slice(0, 8), type: 'Bound conversation' } : null,
+    });
+  });
   app.use(
     '/api',
     (req, res, next) => {
       if (!sameSecret(req.get('x-orbit-admin'), key)) return res.sendStatus(401);
+      const locale = req.get('x-orbit-locale');
+      req.orbitLocale = supportedLocale(locale) ? locale : preferredLocale(w.cfg.storage) || 'zh-CN';
       next();
     },
-    express.json({ limit: '2kb', inflate: false }),
+    express.json({ limit: '512kb', inflate: false }),
   );
-  app.get('/api/state', (_req, res) => res.json({ ...w.state(), stdio }));
+  app.get('/api/state', (req, res) => {
+    auth.prune();
+    const locale = preferredLocale(w.cfg.storage);
+    res.json({
+      ...w.state(locale || req.orbitLocale),
+      stdio,
+      panel: panel.session,
+      locale,
+      startup: startup?.state(),
+      connection: startup && auth.status(),
+    });
+  });
+  app.get('/api/startup', (_req, res) => {
+    ensure(startup, 'No HTTP transport in stdio mode');
+    auth.prune();
+    res.json({ identity: startup.identity, connection: auth.status(), evidence: auth.evidence });
+  });
+  app.post('/api/startup', (req, res) => {
+    ensure(startup, 'No HTTP transport in stdio mode');
+    const saved = startup.update(req.body, auth);
+    if (panel.session && !w.sessions.has(panel.session)) panel.set(null);
+    res.json(saved);
+  });
+  app.post('/api/startup/default', (req, res) => {
+    ensure(startup, 'No HTTP transport in stdio mode');
+    pinProfile(w.cfg, req.body?.enabled);
+    res.json(startup.state());
+  });
+  app.post('/api/launch', async (req, res) => {
+    ensure(startup, 'No HTTP transport in stdio mode');
+    ensure(!Object.keys(req.body || {}).length, 'Invalid startup settings');
+    res.json(await startup.open());
+  });
+  app.post('/api/preferences', (req, res) => {
+    saveLocale(w.cfg.storage, req.body?.locale);
+    res.json({ locale: req.body.locale });
+  });
+  app.get('/api/diagnostics', async (_req, res) => res.json(await diagnostics(w.cfg)));
+  app.post('/api/stop', (_req, res) => {
+    res.json({ ok: true });
+    setImmediate(stop);
+  });
+  app.post('/api/panel', (req, res) => {
+    const { session } = req.body;
+    if (session) ensure(w.sessions.has(session), 'Select a session');
+    panel.set(session);
+    res.json({ enabled: !!panel.key });
+  });
+  app.get('/api/permissions', (_req, res) => {
+    w.permissions.check();
+    res.json({
+      ...w.permissions.scope(),
+      rules: w.permissions.project.rules.map(({ effect, name, argumentDigest }) => ({
+        effect,
+        name,
+        argumentDigest,
+      })),
+    });
+  });
+  app.post('/api/permissions', (req, res) => {
+    w.updatePolicy(req.body);
+    res.json({ ok: true });
+  });
+  app.post('/api/conversations/:action', async (req, res) =>
+    res.json(await w.conversation(req.params.action, { ...req.body, locale: req.orbitLocale })),
+  );
   app.post('/api/auth/:mode', (req, res) => {
     ensure(!stdio, 'No HTTP transport in stdio mode');
     if (req.params.mode === 'reset') {
       auth.reset();
+      panel.set(null);
       return res.json({ ok: true });
     }
     if (req.params.mode === 'pair') return res.json(auth.makePairing());
@@ -102,7 +209,9 @@ function adminApp(w, key, auth, stdio) {
     res.json(image);
   });
   app.post('/api/recipes/:name', (req, res) => res.json(w.run(req.params.name)));
-  app.get('/api/jobs/:id', async (req, res) => res.json(await w.jobs.logs(req.params.id)));
+  app.get('/api/jobs/:id', async (req, res) =>
+    res.json(await w.jobs.logs(req.params.id, 0, req.orbitLocale)),
+  );
   app.post('/api/jobs/:id/stop', async (req, res) => res.json(await w.jobs.stop(req.params.id)));
   app.get('/api/notes/:id', (req, res) => res.json(w.note(req.params.id)));
   app.get('/api/checkpoints', (_req, res) => res.json(w.ws.list()));
@@ -121,24 +230,87 @@ function listen(app, port) {
     server.once('error', reject);
   });
 }
-export async function serve(w, stdio = false) {
-  const key = token(),
-    auth = new Provider(w.cfg);
+// Kernel-owned IPC lock: independent of the requested ports and profile location.
+function lockWorkspace(root) {
+  const name = 'orbit-workbench-' + hash(process.platform === 'win32' ? root.toLowerCase() : root);
+  const endpoint =
+    process.platform === 'win32'
+      ? '\\\\.\\pipe\\' + name
+      : process.platform === 'linux'
+        ? '\0' + name
+        : path.join('/tmp', name);
+  return new Promise((resolve, reject) => {
+    const server = net.createServer((socket) => socket.destroy());
+    server.once('error', () =>
+      reject(
+        Object.assign(
+          new Error('This workspace already has an Orbit service or the lock is unavailable.'),
+          { code: 'ORBIT_WORKSPACE_BUSY' },
+        ),
+      ),
+    );
+    server.listen(endpoint, () => resolve(server));
+  });
+}
+export async function serve(w, stdio = false, onStop, { oneClick = false, openApp } = {}) {
+  const key = token();
+  let startup, auth;
   const servers = [];
-  const close = async () => {
-    for (const server of servers) {
-      server.close();
-      server.closeAllConnections();
-    }
-    auth.reset();
-    await w.close();
+  const file = path.join(w.cfg.storage, 'panel.json');
+  const panel = {
+    set(session) {
+      if (this.key && load(file, {})?.key === this.key) fs.unlinkSync(file);
+      this.key = session ? token() : null;
+      this.session = session;
+      if (this.key) save(file, { key: this.key, port: w.cfg.adminPort, projectId: w.cfg.projectId });
+    },
   };
+  const lock = await lockWorkspace(w.cfg.root);
+  const timer = setInterval(() => {
+    try {
+      auth.prune();
+      if (panel.session && !w.sessions.has(panel.session)) panel.set(null);
+      if (w.cfg.sandbox !== 'none') w.permissions.check();
+    } catch {
+      console.error('Orbit:', translator(preferredLocale(w.cfg.storage))('error.policyState'));
+    }
+  }, 10000).unref();
+  let closing;
+  const close = () =>
+    (closing ??= (async () => {
+      clearInterval(timer);
+      startup?.controller.abort();
+      for (const server of servers) {
+        server.close();
+        server.closeAllConnections();
+      }
+      try {
+        auth?.dispose();
+        try {
+          panel.set(null);
+        } finally {
+          await w.close();
+        }
+      } finally {
+        lock.close();
+      }
+    })());
   try {
-    servers.push(await listen(adminApp(w, key, auth, stdio), w.cfg.adminPort));
+    if (stdio) w.openSession('stdio', 'Local stdio');
+    else startup = new Startup(w.cfg, oneClick, openApp);
+    auth = new Provider(w.cfg, w, startup?.options.reconnect);
+    servers.push(
+      await listen(adminApp(w, key, auth, stdio, panel, onStop || close, startup), w.cfg.adminPort),
+    );
     if (!stdio) servers.push(await listen(rpcApp(w, auth), w.cfg.mcpPort));
-    return { key, auth, close };
+    if (!stdio) auth.restore();
+    return { key, auth, close, startup };
   } catch (err) {
     await close();
+    if (err.code === 'EADDRINUSE')
+      throw new Error(
+        'Port ' + err.port + ' is already in use. Choose another port or stop the existing service.',
+      );
     throw err;
   }
 }

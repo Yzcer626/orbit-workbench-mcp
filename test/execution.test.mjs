@@ -25,14 +25,24 @@ test('approved named jobs support output, workflow failure, stop and timeout', a
   assert.equal(w.jobs.list().length, 0);
   await w.decide(r.id, true);
   const { result } = await w.review(r.id);
+  for (let i = 0; i < 100 && w.jobs.get(result.jobId).status === 'running'; i++)
+    await new Promise((r) => setTimeout(r, 30));
+  const waiting = await w.jobs.logs(result.jobId);
+  assert.equal(waiting.status, 'waiting');
+  await w.decide(waiting.reviewId, true);
   const j = await w.jobs.logs(result.jobId, 8);
   assert.equal(j.status, 'failed');
   assert.equal(j.code, 7);
   assert.match(j.log, /one/);
   assert.doesNotMatch(j.log, /not run/);
-  const timeout = w.jobs.start('wait');
+  async function approved(name) {
+    const r = w.run(name);
+    await w.decide(r.id, true);
+    return (await w.review(r.id)).result;
+  }
+  const timeout = await approved('wait');
   assert.equal((await w.jobs.logs(timeout.jobId, 5)).status, 'timeout');
-  const stop = w.jobs.start('wait');
+  const stop = await approved('wait');
   assert.equal((await w.jobs.stop(stop.jobId)).status, 'stopped');
 });
 test('selected Git commit, branch, fast forward and default push policy', async (t) => {
@@ -94,7 +104,7 @@ test(
     assert.ok(result.image.data.length > 100);
   },
 );
-test('one approval links an edit, a checkpoint and a verification job', async (t) => {
+test('separate approvals link an edit, a checkpoint and a verification job', async (t) => {
   const { w, ws } = await fixture(t, {
     commands: { verify: node("console.log(require('node:fs').readFileSync('file.txt','utf8'))") },
   });
@@ -105,10 +115,13 @@ test('one approval links an edit, a checkpoint and a verification job', async (t
   });
   assert.equal(ws.bytes('file.txt', true), null);
   assert.equal(w.jobs.list().length, 0);
-  assert.match(w.state().reviews[0].detail, /Verify after edit/);
+  assert.equal(w.state().reviews[0].verify, 'verify');
   await w.decide(req.id, true);
   const { result } = await w.review(req.id);
-  const output = await w.jobs.logs(result.jobId, 6);
+  assert.equal(result.jobId, undefined);
+  assert.equal(result.verification, 'pending');
+  await w.decide(result.verificationReviewId, true);
+  const output = await w.jobs.logs((await w.review(req.id)).result.jobId, 6);
   assert.equal(output.status, 'passed');
   assert.match(output.log, /workflow verified/);
   assert.equal(ws.list()[0].id, result.checkpoint);

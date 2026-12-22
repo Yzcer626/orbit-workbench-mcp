@@ -4,6 +4,7 @@ coverage/
 *.log
 *.local.*
 .orbit/
+/.orca/worktrees/
 .playwright/
 .orbit-*/
 *.tsbuildinfo

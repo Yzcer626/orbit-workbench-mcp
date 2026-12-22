@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { base } from '../src/config.mjs';
-for (const folder of ['src', 'ui', 'demo', 'scripts', 'test']) {
+for (const folder of ['src', 'ui', 'ui/locales', 'demo', 'scripts', 'test', 'plugins/antigravity']) {
   for (const file of fs.readdirSync(path.join(base, folder))) {
     if (!/\.m?js$/.test(file)) continue;
     execFileSync(process.execPath, ['--check', path.join(base, folder, file)], {

@@ -9,7 +9,7 @@ export function previewUrl(cfg, raw) {
   );
   return url;
 }
-async function launch(channel) {
+export async function launch(channel) {
   for (const candidate of channel === 'auto' ? ['msedge', 'chrome', 'chromium'] : [channel]) {
     try {
       return await chromium.launch({
