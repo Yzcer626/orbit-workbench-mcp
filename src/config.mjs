@@ -31,6 +31,7 @@ const schema = z.strictObject({
   mcpPort: port.default(4318),
   sandbox: z.enum(['none', 'bubblewrap']).default('none'),
   publicOrigin: z.string().default(''),
+  funnel: z.boolean().optional(),
   allowPush: z.boolean().default(false),
   readOnly: z.boolean().default(false),
   ignore: z.array(z.string().min(1)).default([]),

@@ -596,6 +596,20 @@ main {
   color: var(--high);
   user-select: all;
 }
+.oauth-switch {
+  padding-inline: 4px;
+  color: var(--muted);
+}
+.oauth-switch::after {
+  content: '';
+  width: 34px;
+  height: 20px;
+  border-radius: 12px;
+  background: radial-gradient(circle at 10px center, var(--bg) 7px, transparent 7.5px) var(--muted);
+}
+.oauth-switch[aria-checked='true']::after {
+  background: radial-gradient(circle at 24px center, var(--on) 7px, transparent 7.5px) var(--accent);
+}
 .connection-facts {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

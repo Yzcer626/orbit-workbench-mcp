@@ -129,6 +129,11 @@ export const en = {
   'error.launchProfile': 'Invalid launch profile',
   'error.launchSettings': 'Invalid startup settings',
   'error.runningProfile': 'Running profile mismatch',
+  'error.tailscaleMissing':
+    'Tailscale CLI unavailable. Install Tailscale and sign in before using --funnel.',
+  'error.tailscaleDns': 'Sign in to Tailscale and enable MagicDNS.',
+  'error.tailscaleChanged': 'Tailscale hostname changed. Run with --funnel to update this project.',
+  'error.funnelStopped': 'Tailscale Funnel did not start.',
   'error.grantStore': 'Cannot save MCP grants',
   'error.grantLimit': 'Authorization unavailable',
   pairingCode: 'One-time pairing code',
@@ -140,6 +145,11 @@ export const en = {
   connectionDetails: 'Project and session details',
   endpoint: 'MCP URL',
   connectionMethods: 'Connection methods',
+  oauthLogin: 'OAuth sign-in',
+  oauthOn: 'On',
+  oauthOff: 'Off',
+  oauthLoginHint:
+    'Turn on for pairing or reauthorization. Turning it off immediately hides sign-in, registration and consent. Existing tokens still work and can be refreshed.',
   connectionManagement: 'Manage connections',
   sessionList: 'Current sessions',
   needsHttps: 'Requires HTTPS',

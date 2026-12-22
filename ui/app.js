@@ -425,6 +425,24 @@ async function jobs() {
     state.jobs.length > 0 && results,
   );
 }
+function oauthSwitch() {
+  const enabled = state.oauthEnabled;
+  const toggle = button(
+    t(enabled ? 'oauthOn' : 'oauthOff'),
+    async () => {
+      await api('auth/oauth', { oauthEnabled: !enabled });
+      const focused = document.activeElement === toggle;
+      await refresh(true);
+      if (focused) $('oauth-switch')?.focus({ preventScroll: true });
+    },
+    'oauth-switch',
+  );
+  toggle.id = 'oauth-switch';
+  toggle.role = 'switch';
+  toggle.setAttribute('aria-label', t('oauthLogin'));
+  toggle.setAttribute('aria-checked', String(enabled));
+  return row(explain(t('oauthLogin'), t('oauthLoginHint')), '', toggle);
+}
 function connect() {
   const auth = async (mode) => {
     const data = await api('auth/' + mode, {});
@@ -469,6 +487,7 @@ function connect() {
           '',
           button(t('createToken'), () => auth('local'), 'outline'),
         ),
+      !state.stdio && oauthSwitch(),
       !state.stdio &&
         (state.remote
           ? row(explain(oauthTitle, t('pairHint')), el('span', 'warn', t('proxyWarning')), pair)

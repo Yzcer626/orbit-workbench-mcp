@@ -103,7 +103,7 @@ test('handoff_read needs a live call with local approval, cannot list sessions, 
     const { value } = service.auth.localToken();
     const client = new Client({ name: 'handoff-test', version: '2' });
     await client.connect(
-      new StreamableHTTPClientTransport(new URL('/mcp', cfg.issuer), {
+      new StreamableHTTPClientTransport(service.auth.resource, {
         requestInit: { headers: { Authorization: `Bearer ${value}` } },
       }),
     );

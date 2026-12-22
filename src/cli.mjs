@@ -10,6 +10,8 @@ import { serve } from './http.mjs';
 import { buildMcp } from './mcp.mjs';
 import { profile, setup, prepareProfile, geminiConfig, diagnostics } from './system.mjs';
 import { pinnedProfile, runningProfile } from './startup.mjs';
+import { startTray } from './tray.mjs';
+import { funnelProfile, startFunnel } from './funnel.mjs';
 import { atomic, ensure, errorText, pause } from './common.mjs';
 import { preferredLocale } from './preferences.mjs';
 import { translator } from '../ui/i18n.js';
@@ -68,6 +70,7 @@ async function main() {
     options: {
       config: { type: 'string' },
       headless: { type: 'boolean' },
+      funnel: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
     allowPositionals: true,
@@ -78,8 +81,8 @@ async function main() {
     values.help ||
     (!oneClick && !['hook', 'init', 'setup', 'stop', 'stdio', 'console', 'doctor'].includes(command))
   ) {
-    console.log('npm run browser      [-- [project | --config <file>] [--headless]]');
-    console.log('npm run antigravity  [-- [project | --config <file>] [--headless]]');
+    console.log('npm run browser      [-- [project | --config <file>] [--headless] [--funnel]]');
+    console.log('npm run antigravity  [-- [project | --config <file>] [--headless] [--funnel]]');
     if (!values.help && command !== 'help') process.exitCode = 1;
     return;
   }
@@ -106,7 +109,7 @@ async function main() {
   } else if (stdio && !values.config && !fs.existsSync(defaultConfig)) {
     filename = demoConfig;
   }
-  const cfg =
+  let cfg =
     ['stop', 'console'].includes(command) && !target && !values.config
       ? currentConsole()
       : getConfig(filename);
@@ -137,7 +140,10 @@ async function main() {
     console.log(t('cli.stopRequested'));
     return;
   }
-  if (oneClick && (await reuse(cfg, link, mode))) return;
+  if (oneClick) {
+    cfg = await funnelProfile(cfg, values.funnel);
+    if (await reuse(cfg, link, mode)) return;
+  }
   const w = new Workbench(cfg);
   let service;
   try {
@@ -153,12 +159,6 @@ async function main() {
     throw error;
   }
   const url = `${cfg.admin}/#${service.key}`;
-  try {
-    atomic(link, url);
-  } catch (e) {
-    await service.close();
-    throw e;
-  }
   let closing = false;
   const stop = async () => {
     if (closing) return;
@@ -170,6 +170,13 @@ async function main() {
     process.once(signal, () => {
       stop().finally(() => process.exit(0));
     });
+  try {
+    if (oneClick && cfg.funnel) await startFunnel(cfg, service.startup.controller.signal);
+    atomic(link, url);
+  } catch (e) {
+    await service.close();
+    throw e;
+  }
   if (stdio) {
     const api = buildMcp(w, 'stdio');
     api.server.onclose = () => {
@@ -194,7 +201,7 @@ async function main() {
             t('sandbox') + ': ' + t(w.permissions.available ? 'verified' : 'unavailable'),
           ].join(' · '),
         '  ' + t('field.config') + '    ' + cfg.filename,
-        '  MCP    ' + cfg.issuer + '/mcp',
+        '  MCP    ' + service.auth.resource.href,
         '  ' + t('console') + '    ' + url,
         '',
         '  ' + t('cli.private'),
@@ -202,7 +209,10 @@ async function main() {
       ].join('\n'),
     );
     reportConnection(service.auth.status(), !!cfg.publicOrigin);
-    if (mode) reportLaunch(await service.startup.launch(mode));
+    if (mode) {
+      startTray(cfg);
+      reportLaunch(await service.startup.launch(mode));
+    }
   }
 }
 main().catch((err) => {

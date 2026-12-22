@@ -19,6 +19,7 @@ import { preferredLocale } from './preferences.mjs';
 import { translator } from '../ui/i18n.js';
 import { token, ensure, uid, hash } from './common.mjs';
 import { GrantCache, officialRedirect } from './grants.mjs';
+import { oauthEnabled } from './endpoint.mjs';
 
 export function sameSecret(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -30,10 +31,10 @@ const epoch = () => Math.floor(Date.now() / 1000);
 const valid = (entry) => entry && entry.expiresAt > epoch();
 const safe = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 export class Provider {
-  constructor(cfg, w, reconnect = false) {
+  constructor(cfg, w, reconnect = false, resource) {
     this.w = w;
     this.cfg = cfg;
-    this.resource = new URL('/mcp', cfg.issuer);
+    this.resource = resource;
     this.clients = new Map();
     this.sessions = new Map();
     this.cache = new GrantCache(cfg);
@@ -364,13 +365,13 @@ function returnToGemini(res, location, t) {
 export function mountAuth(app, provider) {
   const issuerUrl = new URL(provider.cfg.issuer);
   const resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(provider.resource);
-  app.get('/.well-known/oauth-protected-resource', (_req, res) =>
-    res.json({
-      resource: provider.resource.href,
-      authorization_servers: [issuerUrl.href],
-      scopes_supported: ['mcp'],
-    }),
-  );
+  // Serve only the SDK's path-specific resource metadata. The root document
+  // would disclose the derived endpoint to clients that don't know its path.
+  function requireLogin(_req, res, next) {
+    if (!oauthEnabled(provider.cfg)) return res.sendStatus(404);
+    next();
+  }
+  app.use(['/authorize', '/login', '/register', '/consent'], requireLogin);
   // A failed exchange is different from a browser that never completed the callback.
   // Record only a known client tag and fixed categories; no headers, bodies or errors.
   app.post('/token', (req, res, next) => {
@@ -400,6 +401,11 @@ export function mountAuth(app, provider) {
       next();
     },
   );
+  // Closing sign-in does not disconnect already paired clients.
+  app.use('/token', (req, res, next) => {
+    if (req.body?.grant_type === 'refresh_token') return next();
+    requireLogin(req, res, next);
+  });
   app.use(
     mcpAuthRouter({
       provider,

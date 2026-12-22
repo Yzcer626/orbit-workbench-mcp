@@ -10,6 +10,7 @@ import { serve } from '../src/http.mjs';
 import { Workbench } from '../src/workbench.mjs';
 import { configure } from '../src/config.mjs';
 import { hash, token } from '../src/common.mjs';
+import { readEndpoint } from '../src/endpoint.mjs';
 
 // All requests stay on loopback. Exercise the HTTPS issuer as metadata, not a real tunnel.
 const remote = { readOnly: true, publicOrigin: 'https://orbit.example.org' };
@@ -31,6 +32,7 @@ async function run(t, cfg, oneClick = false) {
   return { ...service, admin, w };
 }
 async function pair(cfg, admin, confidential = true) {
+  await admin('auth/oauth', { oauthEnabled: true });
   const url = origin(cfg),
     redirect_uri = 'https://oauth-redirect.googleusercontent.com/a/orbit-reconnect';
   const registered = await fetch(url + '/register', {
@@ -48,7 +50,7 @@ async function pair(cfg, admin, confidential = true) {
   const { client_id, client_secret } = await registered.json();
   assert.equal(!!client_secret, confidential);
   const verifier = token(),
-    resource = cfg.issuer + '/mcp';
+    resource = readEndpoint(cfg).endpoint;
   const query = new URLSearchParams({
     response_type: 'code',
     client_id,
@@ -86,6 +88,7 @@ async function pair(cfg, admin, confidential = true) {
     resource,
   });
   assert.equal(grant.status, 200);
+  await admin('auth/oauth', { oauthEnabled: false });
   const { access_token, refresh_token } = await grant.json();
   const refresh = (refresh_token, extra) =>
     post('token', { grant_type: 'refresh_token', refresh_token, resource, ...extra });
@@ -113,7 +116,7 @@ async function call(cfg, access) {
   const client = new Client({ name: 'restart', version: '2.1.0' });
   try {
     await client.connect(
-      new StreamableHTTPClientTransport(new URL('/mcp', origin(cfg)), {
+      new StreamableHTTPClientTransport(new URL(readEndpoint(cfg).mcpPath, origin(cfg)), {
         requestInit: { headers: { connection: 'close', Authorization: 'Bearer ' + access } },
       }),
     );
@@ -125,7 +128,7 @@ async function call(cfg, access) {
   }
 }
 async function unauthorized(cfg, access) {
-  const res = await fetch(origin(cfg) + '/mcp', {
+  const res = await fetch(origin(cfg) + readEndpoint(cfg).mcpPath, {
     method: 'POST',
     headers: { connection: 'close', authorization: 'Bearer ' + access },
   });
@@ -143,7 +146,7 @@ test('private evidence separates discovery, errors, restored access and actual u
   const client = new Client({ name: 'evidence-test', version: '1' });
   try {
     await client.connect(
-      new StreamableHTTPClientTransport(new URL('/mcp', origin(cfg)), {
+      new StreamableHTTPClientTransport(new URL(readEndpoint(cfg).mcpPath, origin(cfg)), {
         requestInit: { headers: { ...headers, Authorization: 'Bearer ' + g.access_token } },
       }),
     );
@@ -346,7 +349,8 @@ test('SDK automatically retries an expired bearer after restart via discovery an
   };
   const requests = [];
   const client = new Client({ name: 'reconnect', version: '2.1.0' });
-  const transport = new StreamableHTTPClientTransport(new URL('/mcp', issuer), {
+  const { mcpPath } = readEndpoint(cfg);
+  const transport = new StreamableHTTPClientTransport(new URL(mcpPath, issuer), {
     authProvider,
     fetch: async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
@@ -373,8 +377,8 @@ test('SDK automatically retries an expired bearer after restart via discovery an
     assert.equal(JSON.parse(result.content[0].text).projectId, cfg.projectId);
     assert.notEqual(tokens.access_token, grant.access_token);
     assert.equal(requests.filter((r) => r === '/token:200').length, 1);
-    assert.ok(requests.includes('/mcp:401'));
-    assert.ok(requests.includes('/mcp:200'));
+    assert.ok(requests.includes(mcpPath + ':401'));
+    assert.ok(requests.includes(mcpPath + ':200'));
     assert.equal((await restarted.admin()).connection.state, 'received');
     const { evidence } = await restarted.admin('startup');
     assert.deepEqual(

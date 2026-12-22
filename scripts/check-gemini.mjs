@@ -3,8 +3,9 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { getConfig, home } from '../src/config.mjs';
 import { runningProfile } from '../src/startup.mjs';
+import { readEndpoint } from '../src/endpoint.mjs';
 
-async function discovery(origin) {
+async function discovery(origin, mcpPath) {
   // Keep the private console capability entirely out of this request path.
   const check = async (route, validate, method = 'GET') => {
     try {
@@ -22,14 +23,14 @@ async function discovery(origin) {
       return false;
     }
   };
-  const resource = '/.well-known/oauth-protected-resource/mcp';
+  const resource = '/.well-known/oauth-protected-resource' + mcpPath;
   const matches = (url) => url === origin || url === origin + '/';
   const supports = (list, value) => Array.isArray(list) && list.includes(value);
   return {
     health: await check('/health', (data) => data.ok === true),
     resource: await check(
       resource,
-      (data) => data.resource === origin + '/mcp' && data.authorization_servers.some(matches),
+      (data) => data.resource === origin + mcpPath && data.authorization_servers.some(matches),
     ),
     oauth: await check(
       '/.well-known/oauth-authorization-server',
@@ -45,7 +46,7 @@ async function discovery(origin) {
         supports(data.code_challenge_methods_supported, 'S256'),
     ),
     challenge: await check(
-      '/mcp',
+      mcpPath,
       (value) =>
         /^Bearer\s/i.test(value) &&
         value.includes('resource_metadata=' + JSON.stringify(origin + resource)),
@@ -62,7 +63,8 @@ try {
   if (!running) throw new Error();
   const { connection, evidence } = running.state;
   const { reconnect, authorized, restored, state } = connection;
-  const checks = await discovery(cfg.issuer);
+  const { mcpPath, oauthEnabled } = readEndpoint(cfg);
+  const checks = await discovery(cfg.issuer, mcpPath);
   console.log(
     JSON.stringify(
       {
@@ -70,6 +72,7 @@ try {
         preflight: cfg.publicOrigin ? 'https' : 'loopback-only',
         projectId: cfg.projectId,
         checks,
+        oauthEnabled,
         reconnect,
         authorized,
         restored,

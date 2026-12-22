@@ -466,12 +466,11 @@ export class Workbench {
   state(locale) {
     const t = locale && translator(locale);
     this.expire();
-    const { root, filename, issuer, publicOrigin, readOnly, projectId } = this.cfg;
+    const { root, filename, publicOrigin, readOnly, projectId } = this.cfg;
     return {
       root,
       filename,
       projectId,
-      endpoint: issuer + '/mcp',
       remote: !!publicOrigin,
       readOnly,
       sessions: [...this.sessions.values()].map((s) => ({

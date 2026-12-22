@@ -24,6 +24,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
+      - run: npm run build:tray
+        if: runner.os == 'Windows'
       - run: npm test
         env:
           ORBIT_BROWSER_TEST: ${{ runner.os == 'Windows' && '1' || '0' }}

@@ -13,6 +13,7 @@
     "check:gemini": "node scripts/check-gemini.mjs",
     "check:antigravity": "node scripts/check-antigravity.mjs",
     "panel": "node scripts/panel.mjs",
+    "build:tray": "node scripts/build-tray.mjs",
     "setup": "node src/cli.mjs setup",
     "stop": "node src/cli.mjs stop",
     "console": "node src/cli.mjs console",

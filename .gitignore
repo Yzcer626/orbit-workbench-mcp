@@ -10,3 +10,6 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 Thumbs.db
+/mcp-tray.exe
+credentials.json
+endpoint.json

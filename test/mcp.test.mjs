@@ -18,14 +18,18 @@ async function start(t, opts) {
   const f = await fixture(t, opts);
   const service = await serve(f.w);
   t.after(() => service.close());
-  const admin = (url, method = 'GET') =>
-    fetch(f.cfg.admin + '/api/' + url, { method, headers: { 'x-orbit-admin': service.key } });
+  const admin = (url, method = 'GET', data) =>
+    fetch(f.cfg.admin + '/api/' + url, {
+      method,
+      headers: { 'x-orbit-admin': service.key, 'content-type': 'application/json' },
+      body: JSON.stringify(data),
+    });
   return { ...f, admin, service };
 }
 async function connect(url, value) {
   const client = newClient();
   await client.connect(
-    new StreamableHTTPClientTransport(new URL('/mcp', url), {
+    new StreamableHTTPClientTransport(new URL(url), {
       requestInit: { headers: { Authorization: `Bearer ${value}` } },
     }),
   );
@@ -36,9 +40,11 @@ test('Streamable HTTP client → review → local approval → file → restore,
   write('hello.txt', 'world');
   assert.equal((await fetch(cfg.admin + '/api/state')).status, 401);
   assert.equal((await fetch(cfg.issuer + '/api/state')).status, 404);
-  assert.equal((await fetch(cfg.issuer + '/mcp', { method: 'POST' })).status, 401);
+  const { endpoint } = await (await admin('state')).json();
+  assert.equal((await fetch(cfg.issuer + '/mcp', { method: 'POST' })).status, 404);
+  assert.equal((await fetch(endpoint, { method: 'POST' })).status, 401);
   const { value } = await (await admin('auth/local', 'POST')).json();
-  const client = await connect(cfg.issuer, value);
+  const client = await connect(endpoint, value);
   t.after(() => client.close());
   const list = await client.listTools();
   assert.equal(list.tools.length, 25);
@@ -67,14 +73,15 @@ test('Streamable HTTP client → review → local approval → file → restore,
   await decide(undo.id);
   assert.equal(ws.read(file.path).text, 'world');
   await admin('auth/reset', 'POST');
-  assert.equal(
-    (await fetch(cfg.issuer + '/mcp', { headers: { Authorization: `Bearer ${value}` } })).status,
-    401,
-  );
+  assert.equal((await fetch(endpoint, { headers: { Authorization: `Bearer ${value}` } })).status, 401);
 });
-async function authorization(endpoint) {
-  const metadata = await (await fetch(endpoint + '/.well-known/oauth-protected-resource/mcp')).json();
-  assert.equal(metadata.resource, endpoint + '/mcp');
+async function authorization(endpoint, admin) {
+  assert.ok((await admin('auth/oauth', 'POST', { oauthEnabled: true })).ok);
+  const resource = new URL((await (await admin('state')).json()).endpoint);
+  const metadata = await (
+    await fetch(endpoint + '/.well-known/oauth-protected-resource' + resource.pathname)
+  ).json();
+  assert.equal(metadata.resource, resource.href);
   const auth = await (await fetch(endpoint + '/.well-known/oauth-authorization-server')).json();
   const redirect_uri = 'https://oauth-redirect.googleusercontent.com/r/orbit-test';
   const reg = await fetch(auth.registration_endpoint, {
@@ -110,7 +117,7 @@ test(
   { skip: process.env.ORBIT_BROWSER_TEST !== '1' },
   async (t) => {
     const { cfg, admin, service } = await start(t, { readOnly: true });
-    const { auth, query, redirect_uri } = await authorization(cfg.issuer);
+    const { auth, query, redirect_uri } = await authorization(cfg.issuer, admin);
     const local = async (handler) => {
       const server = createServer(handler);
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -161,7 +168,7 @@ test(
 
 test('HTML return uses only the registered callback, preserves state and rejects resubmission', async (t) => {
   const { cfg, admin } = await start(t, { readOnly: true });
-  const { auth, query, redirect_uri } = await authorization(cfg.issuer);
+  const { auth, query, redirect_uri } = await authorization(cfg.issuer, admin);
   const state = 'link & quotes " <> ;#%';
   query.set('state', state);
   const page = await fetch(auth.authorization_endpoint + '?' + query);
@@ -201,7 +208,7 @@ test('HTML return uses only the registered callback, preserves state and rejects
 test('OAuth metadata, registration, one-time operator pairing, PKCE, refresh and revocation with SDK client', async (t) => {
   const { cfg, admin, service } = await start(t);
   const endpoint = cfg.issuer;
-  const { metadata, auth, redirect_uri, client_id, verifier, query } = await authorization(endpoint);
+  const { metadata, auth, redirect_uri, client_id, verifier, query } = await authorization(endpoint, admin);
   const page = await fetch(auth.authorization_endpoint + '?' + query, { redirect: 'manual' });
   assert.equal(page.status, 200);
   assert.equal(page.headers.get('referrer-policy'), 'strict-origin');
@@ -245,19 +252,25 @@ test('OAuth metadata, registration, one-time operator pairing, PKCE, refresh and
   assert.equal(callback.searchParams.get('state'), 'test-flow');
   const exchange = (body) =>
     fetch(auth.token_endpoint, { method: 'POST', body: new URLSearchParams({ client_id, ...body }) });
-  const result = await exchange({
-    grant_type: 'authorization_code',
-    code_verifier: verifier,
-    code: callback.searchParams.get('code'),
-    redirect_uri,
-    resource: metadata.resource,
-  });
+  const exchangeCode = () =>
+    exchange({
+      grant_type: 'authorization_code',
+      code_verifier: verifier,
+      code: callback.searchParams.get('code'),
+      redirect_uri,
+      resource: metadata.resource,
+    });
+  assert.ok((await admin('auth/oauth', 'POST', { oauthEnabled: false })).ok);
+  assert.equal((await exchangeCode()).status, 404);
+  assert.ok((await admin('auth/oauth', 'POST', { oauthEnabled: true })).ok);
+  const result = await exchangeCode();
   assert.equal(result.status, 200);
   const grant = await result.json();
+  assert.ok((await admin('auth/oauth', 'POST', { oauthEnabled: false })).ok);
   const refreshed = await exchange({ grant_type: 'refresh_token', refresh_token: grant.refresh_token });
   assert.equal(refreshed.status, 200);
   const access = (await refreshed.json()).access_token;
-  const client = await connect(endpoint, access);
+  const client = await connect(metadata.resource, access);
   assert.ok((await client.listTools()).tools.length >= 20);
   await client.close();
   const revoked = await fetch(auth.revocation_endpoint, {
@@ -266,16 +279,20 @@ test('OAuth metadata, registration, one-time operator pairing, PKCE, refresh and
   });
   assert.equal(revoked.status, 200);
   assert.equal(
-    (await fetch(endpoint + '/mcp', { headers: { Authorization: `Bearer ${access}` } })).status,
+    (await fetch(metadata.resource, { headers: { Authorization: `Bearer ${access}` } })).status,
     401,
   );
 });
 test('remote origin metadata advertises HTTPS and never issues a local bearer from the console', async (t) => {
   const { cfg, admin } = await start(t, { publicOrigin: 'https://orbit.example.org', readOnly: true });
+  const { endpoint } = await (await admin('state')).json();
   const metadata = await (
-    await fetch(`http://127.0.0.1:${cfg.mcpPort}/.well-known/oauth-protected-resource/mcp`)
+    await fetch(
+      `http://127.0.0.1:${cfg.mcpPort}/.well-known/oauth-protected-resource${new URL(endpoint).pathname}`,
+    )
   ).json();
-  assert.equal(metadata.resource, 'https://orbit.example.org/mcp');
+  assert.equal(metadata.resource, endpoint);
+  assert.equal(new URL(endpoint).origin, cfg.issuer);
   assert.equal((await admin('auth/local', 'POST')).status, 400);
 });
 test('stdio SDK transport with external read-only profile', async (t) => {

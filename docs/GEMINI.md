@@ -6,6 +6,18 @@
 
 ## 1. 为现有项目设置 HTTPS 源
 
+**自动方式：Tailscale Funnel**。先停止当前服务。已安装并登录 Tailscale 的用户可用原来的任一入口：
+
+```powershell
+npm run browser -- --funnel
+# 或指定项目，用 Antigravity 打开
+npm run antigravity -- --funnel "D:\Projects\my-app"
+```
+
+首次按 Tailscale 的提示允许 [Funnel](https://tailscale.com/docs/features/tailscale-funnel)。工作台读取本机的 `*.ts.net` 名称，只将 HTTPS 转发至当前项目的 MCP 端口。Funnel 报告地址后，项目配置会保存 `publicOrigin` 与 `funnel: true`。此后双击原启动脚本即可复用，不需要手填域名或单独开代理。正常退出工作台也会结束这次转发。**公网访问与 OAuth 开关是两回事**，关闭登录不会关闭公网入口。若要回到本机模式，先停止工作台，将项目配置中的 `publicOrigin` 改为空字符串并删除 `funnel`，再启动。改换 HTTPS 源后需重新配对。
+
+使用自动方式的用户可直接跳至第 3 步。以下为**自备反向代理**的方式。
+
 先停止对应服务。在仓库目录运行 `npm run setup`，路径留空配置默认演示副本，或直接用 `npm run setup -- "D:\Projects\my-app"` 配置指定项目。核对预设、权限和实际 MCP 端口，填写你控制的 HTTPS 源并确认保存。建议先保留只读和禁止推送，初次试连后再按需允许写入。**保存配置不会自动开通公网。**
 
 已有自定义配置的用户也可以直接在本机修改对应 JSON 文件。保留 `root` 等字段，按需更新以下字段。`publicOrigin` 必须是精确 HTTPS 源，不能包含 `/mcp`、路径、末尾 `/` 或查询参数。
@@ -33,25 +45,24 @@ your-mcp.example.org {
 }
 ```
 
-如果你已经使用 Tailscale 并了解公开访问的影响，也可手动使用 [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) 为 **4318** 提供 HTTPS，使用它显示的实际 HTTPS 源配置 `publicOrigin`，重启工作台。不要使用只在私网可见的 Serve 地址。部署方式由你自行决定，仓库不包含自动开公网的脚本。
-
-验证这些 URL（替换域名）：
+验证这些 URL（将域名和 `KEY` 替换成控制台显示的实际值）：
 
 ```powershell
 curl.exe -i https://your-mcp.example.org/health
-curl.exe -i https://your-mcp.example.org/.well-known/oauth-protected-resource/mcp
+curl.exe -i https://your-mcp.example.org/.well-known/oauth-protected-resource/KEY/mcp
 curl.exe -i https://your-mcp.example.org/.well-known/oauth-authorization-server
-curl.exe -i -X POST https://your-mcp.example.org/mcp
+curl.exe -i -X POST https://your-mcp.example.org/KEY/mcp
 ```
 
-前三个应返回 200，元数据应显示正确的**外部 HTTPS 地址**。最后一个未带令牌，预期为 401 并包含资源元数据地址。代理必须支持 `/register`、`/authorize`、`/consent`、`/token`、`/revoke`、`/.well-known/*` 及 `/mcp`，不能只转发 `/mcp`。
+前三个应返回 200，元数据应显示正确的**外部 HTTPS 地址**。最后一个未带令牌，预期为 401 并包含资源元数据地址。代理必须支持 `/register`、`/authorize`、`/consent`、`/token`、`/revoke`、`/.well-known/*` 及 `/<key>/mcp`。旧 `/mcp` 返回 404。
 
 ## 3. 在 Gemini 配对
 
-1. 在自动打开的本机控制台中点击「连接客户端」，复制 **Orbit MCP 地址**，不要复制浏览器地址栏的控制台私密链接。
-2. 按 [Google 的开发者模式指南](https://developers.google.com/connected-apps/mcp/dev-mode/usage) 在 Gemini 网页版启用 Gemini Apps Developer Mode，添加自定义 MCP 应用。填入 `https://your-mcp.example.org/mcp`，选择动态客户端注册（DCR），不要填写 GitHub、Google 或其他服务的凭据。
+1. 在本机控制台「连接客户端 → 接入方式」开启 **OAuth 登录授权**（默认关闭）。从控制台或 Windows 托盘复制 **完整 MCP 地址**，不要复制浏览器地址栏的控制台私密链接。
+2. 按 [Google 的开发者模式指南](https://developers.google.com/connected-apps/mcp/dev-mode/usage) 在 Gemini 网页版启用 Gemini Apps Developer Mode，添加自定义 MCP 应用。粘贴刚才的 `https://域名/<key>/mcp`，选择动态客户端注册（DCR），不要填写 GitHub、Google 或其他服务的凭据。
 3. 仅在**你刚发起**的连接中，核对浏览器地址为自己的域名、回调为 Google 官方地址。在本机工作台生成一次性配对码，5 分钟内把它输入 Orbit 的授权页。不要发给 Gemini 聊天窗口或他人。
 4. 保存应用，先让 Gemini 调用 `project_info` 和 `list_files`。需要写入时关闭只读模式，重启后重新连接。审批可在本机「变更与审批」查看。远程客户端不能自行批准。
+5. 配对成功后可关闭 **OAuth 登录授权**。切换立即生效并持久保存，不会撤销已有授权或阻止令牌刷新。要重新注册或配对时再开启。
 
 ## 4. 真实账号回跳与重连验收
 
@@ -63,7 +74,7 @@ curl.exe -i -X POST https://your-mcp.example.org/mcp
 npm run check:gemini -- --config <只读验收配置路径>
 ```
 
-省略 `--config` 时检查 `gemini-demo.json`。命令验证本机服务与配置匹配，匿名检查入口的健康状态、资源和授权元数据、`/mcp` 的 401 质询，不跟随重定向，不创建隧道或代替 Gemini 授权。退出码 `1` 表示检查失败；`2` 表示仅回环、重连未开启或运行实例不支持验收记录；`0` **仅表示 HTTPS 预检通过**，不表明 Google 已发起请求。
+省略 `--config` 时检查 `gemini-demo.json`。命令验证本机服务与配置匹配，匿名检查入口的健康状态、资源和授权元数据、`/<key>/mcp` 的 401 质询，不跟随重定向，不创建隧道或代替 Gemini 授权。退出码 `1` 表示检查失败；`2` 表示仅回环、重连未开启或运行实例不支持验收记录；`0` **仅表示 HTTPS 预检通过**，不表明 Google 已发起请求。
 
 | 环节           | 必须同时观察到的证据                                                                                                                                                                                                                                        |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

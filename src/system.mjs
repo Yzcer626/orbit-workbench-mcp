@@ -4,6 +4,7 @@ import net from 'node:net';
 import { createInterface } from 'node:readline/promises';
 import { load, save, ensure, hash, lockWorkspace } from './common.mjs';
 import { base, home, init, configure } from './config.mjs';
+import { readEndpoint } from './endpoint.mjs';
 import { TerminalSandbox } from './sandbox.mjs';
 import { installed, pinProfile } from './startup.mjs';
 import { sourceRoots } from './transcripts.mjs';
@@ -62,10 +63,11 @@ export async function diagnostics(cfg) {
         });
         return res.json();
       };
-      const resource = await get('oauth-protected-resource/mcp'),
+      const { mcpPath } = readEndpoint(cfg);
+      const resource = await get('oauth-protected-resource' + mcpPath),
         auth = await get('oauth-authorization-server');
       metadata =
-        resource.resource === cfg.issuer + '/mcp' &&
+        resource.resource === cfg.issuer + mcpPath &&
         auth.issuer?.replace(/\/$/, '') === cfg.issuer &&
         auth.registration_endpoint === cfg.issuer + '/register'
           ? 'OK · local metadata only'
@@ -133,6 +135,7 @@ export async function setup(target) {
     raw.readOnly = (await ask(t('cli.write'), 'no')) !== 'YES';
     raw.allowPush = false;
     const origin = await ask(t('cli.origin'), raw.publicOrigin || '-');
+    if (origin !== raw.publicOrigin) delete raw.funnel;
     raw.publicOrigin = origin === '-' ? '' : origin;
     raw.adminPort = Number(await ask(t('consolePort'), String(raw.adminPort)));
     raw.mcpPort = Number(await ask(t('mcpPort'), String(raw.mcpPort)));

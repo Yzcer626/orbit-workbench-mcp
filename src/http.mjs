@@ -7,6 +7,7 @@ import path from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { buildMcp } from './mcp.mjs';
 import { Provider, mountAuth, sameSecret } from './oauth.mjs';
+import { initializeEndpoint, oauthEnabled, saveEndpoint } from './endpoint.mjs';
 import { base } from './config.mjs';
 import { preferredLocale, saveLocale } from './preferences.mjs';
 import { supportedLocale, translator } from '../ui/i18n.js';
@@ -46,8 +47,10 @@ function rpcApp(w, auth) {
     next();
   });
   const check = mountAuth(app, auth);
+  const mcp = new RegExp(`^${auth.resource.pathname}$`);
+  app.all('/mcp', (_req, res) => res.sendStatus(404));
   app.get('/health', (_req, res) => res.json({ ok: true }));
-  app.post('/mcp', check, express.json({ limit: '2500kb', inflate: false }), async (req, res) => {
+  app.post(mcp, check, express.json({ limit: '2500kb', inflate: false }), async (req, res) => {
     const session = req.auth.extra.sessionId;
     ensure(w.sessions.has(session), 'Session expired');
     // HTTP 200 alone includes discovery, JSON-RPC errors and failed tool calls.
@@ -70,7 +73,7 @@ function rpcApp(w, auth) {
     await api.connect(transport);
     await transport.handleRequest(req, res, req.body);
   });
-  app.all('/mcp', check, (_req, res) => res.set('Allow', 'POST').sendStatus(405));
+  app.all(mcp, check, (_req, res) => res.set('Allow', 'POST').sendStatus(405));
   app.use((err, _req, res, _next) => {
     if (!res.headersSent) res.status(err.status || 500).json({ error: 'Request could not be processed' });
   });
@@ -130,6 +133,8 @@ function adminApp(w, key, auth, stdio, panel, stop, startup) {
     res.json({
       ...w.state(locale || req.orbitLocale),
       stdio,
+      endpoint: auth.resource?.href,
+      oauthEnabled: !stdio && oauthEnabled(w.cfg),
       panel: panel.session,
       locale,
       startup: startup?.state(),
@@ -196,6 +201,10 @@ function adminApp(w, key, auth, stdio, panel, stop, startup) {
   );
   app.post('/api/auth/:mode', (req, res) => {
     ensure(!stdio, 'No HTTP transport in stdio mode');
+    if (req.params.mode === 'oauth') {
+      saveEndpoint(w.cfg, auth.resource, req.body?.oauthEnabled);
+      return res.json({ oauthEnabled: req.body.oauthEnabled });
+    }
     if (req.params.mode === 'reset') {
       auth.reset();
       panel.set(null);
@@ -283,7 +292,8 @@ export async function serve(w, stdio = false, onStop, { oneClick = false, openAp
   try {
     if (stdio) w.openSession('stdio', 'Local stdio');
     else startup = new Startup(w.cfg, oneClick, openApp, openBrowser);
-    auth = new Provider(w.cfg, w, startup?.options.reconnect);
+    const resource = stdio ? undefined : initializeEndpoint(w.cfg);
+    auth = new Provider(w.cfg, w, startup?.options.reconnect, resource);
     servers.push(
       await listen(adminApp(w, key, auth, stdio, panel, onStop || close, startup), w.cfg.adminPort),
     );

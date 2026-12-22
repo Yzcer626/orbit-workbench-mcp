@@ -196,7 +196,8 @@ test('one-click CLI pins the right profile, reuses a running service, restores i
     assert.notEqual(key, next);
     assert.equal((await api(key, 'state')).status, 401);
     assert.equal((await (await api(next, 'state')).json()).connection.state, 'restored');
-    const res = await fetch(cfg.issuer + '/mcp', {
+    const { endpoint } = await (await api(next, 'state')).json();
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -312,11 +313,19 @@ test(
     await tip.waitFor({ state: 'hidden' });
     await page.locator('[data-tab=connect]').click();
     const mcp = region('Orbit MCP');
-    await mcp.getByText(cfg.issuer + '/mcp', { exact: true }).waitFor();
-    assert.equal(await page.getByText(cfg.issuer + '/mcp', { exact: true }).count(), 1);
+    await mcp.getByText(auth.resource.href, { exact: true }).waitFor();
+    assert.equal(await page.getByText(auth.resource.href, { exact: true }).count(), 1);
     assert.ok(await mcp.getByText('最早到期时间').isVisible());
     assert.ok(await mcp.getByText('暂无请求').isVisible());
     const methods = region('接入方式');
+    const toggle = methods.getByRole('switch', { name: 'OAuth 登录授权' });
+    assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+    await toggle.click();
+    await methods.getByRole('switch', { checked: true }).waitFor();
+    assert.equal((await fetch(cfg.issuer + '/authorize')).status, 400);
+    await toggle.click();
+    await methods.getByRole('switch', { checked: false }).waitFor();
+    assert.equal((await fetch(cfg.issuer + '/authorize')).status, 404);
     assert.ok(await methods.getByRole('button', { name: '生成临时令牌' }).isVisible());
     assert.ok(await methods.getByText('需要 HTTPS').isVisible());
     const management = region('连接管理');

@@ -30,7 +30,7 @@ test(
     const client = new Client({ name: 'orbit-demo', version: '2.1.0' });
     const { value } = service.auth.localToken();
     await client.connect(
-      new StreamableHTTPClientTransport(new URL('/mcp', w.cfg.issuer), {
+      new StreamableHTTPClientTransport(service.auth.resource, {
         requestInit: { headers: { Authorization: 'Bearer ' + value } },
       }),
     );
