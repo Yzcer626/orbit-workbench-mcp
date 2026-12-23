@@ -21,9 +21,9 @@ async function mock(t) {
   const service = await serve(f.w, false, undefined, {
     oneClick: true,
     openBrowser: (url) => urls.push(url),
-    openApp: () => {
+    openApp: ({ orbitPanel }) => {
       calls++;
-      return 'reused';
+      return orbitPanel ? { status: 'reused', panel: 'opened' } : 'reused';
     },
   });
   t.after(() => service.close());
@@ -64,14 +64,139 @@ test('either launcher can reuse a service; only the local browser gets a single-
   assert.equal((await (await redeem(ticket)).json()).key, key);
   assert.equal((await redeem(ticket)).status, 401);
 
-  await run('antigravity');
+  const app = await run('antigravity');
+  assert.match(app.stdout, /Orbit Workbench/);
   assert.equal(calls(), 1);
-  assert.equal(urls.length, 3);
+  assert.equal(urls.length, 2);
+  assert.equal(startup.tickets.size, 0);
+  await run('browser');
+  assert.equal(urls.length, 4);
   assert.equal(new URL(urls[2]).origin, cfg.admin);
   assert.notEqual(urls[2], urls[0]);
   const expired = new URL(urls[2]).hash.slice(6);
   startup.tickets.set(expired, Date.now() - 1);
   assert.equal((await redeem(expired)).status, 401);
+});
+
+test('App launch requests the Orbit tab even with Gemini off, without web tickets or browser fallback', async (t) => {
+  const { cfg } = await fixture(t);
+  const requests = [];
+  const startup = new Startup(
+    cfg,
+    true,
+    (options) => {
+      requests.push(options);
+      return options.openGemini
+        ? { status: 'opened', panel: 'missing' }
+        : { status: 'app', panel: 'reused' };
+    },
+    () => assert.fail('unexpected system browser'),
+  );
+  assert.deepEqual(await startup.launch('antigravity'), { status: 'opened', panel: 'missing' });
+  startup.options.openGemini = false;
+  assert.deepEqual(await startup.launch('antigravity'), { status: 'app', panel: 'reused' });
+  assert.deepEqual(
+    requests.map((r) => [r.orbitPanel, r.openGemini]),
+    [
+      [true, true],
+      [true, false],
+    ],
+  );
+  assert.equal(startup.tickets.size, 0);
+});
+
+test('cold App startup overlaps network setup without launching a browser or a second helper', async (t) => {
+  const { w } = await fixture(t);
+  let launches = 0;
+  const urls = [];
+  const service = await serve(w, false, undefined, {
+    oneClick: true,
+    launchApp: true,
+    openApp: ({ orbitPanel, openGemini }) => {
+      launches++;
+      assert.equal(orbitPanel, true);
+      assert.equal(openGemini, true);
+      return { status: 'opened', panel: 'opened' };
+    },
+    openBrowser: (url) => urls.push(url),
+    publish: async (cfg) => {
+      await Promise.resolve();
+      assert.equal(launches, 1);
+      return { profile: { ...cfg, funnel: true } };
+    },
+  });
+  t.after(() => service.close());
+  assert.deepEqual(await service.appLaunch, { status: 'opened', panel: 'opened' });
+  assert.equal(service.startup.cfg, w.cfg);
+  assert.deepEqual(urls, []);
+  assert.equal(launches, 1);
+  assert.equal(service.startup.tickets.size, 0);
+});
+
+test('read-only App consent is local, opt-in, revocable and never persists a live key', async (t) => {
+  const { cfg, key, close } = await mock(t);
+  const request = async (url, token, body) =>
+    fetch(cfg.admin + '/api/' + url, {
+      method: 'POST',
+      headers: { 'x-orbit-admin': token, 'content-type': 'application/json', connection: 'close' },
+      body: JSON.stringify(body),
+    });
+  const panel = async (token, body) => (await request('panel', token, body)).json();
+  const file = path.join(cfg.state, 'panel.json');
+  assert.equal((await request('panel', '', { activate: true })).status, 401);
+  assert.deepEqual(await panel(key, { activate: true }), { enabled: false });
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(await panel(key, { session: 'console', remember: true }), { enabled: true });
+  const original = JSON.parse(fs.readFileSync(file, 'utf8')).key;
+  assert.notEqual(original, key);
+  await close();
+  assert.equal(fs.existsSync(file), false);
+  const { Workbench } = await import('../src/workbench.mjs');
+  const service = await serve(new Workbench(cfg));
+  t.after(() => service.close());
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(await panel(service.key, { activate: true }), { enabled: true });
+  assert.notEqual(JSON.parse(fs.readFileSync(file, 'utf8')).key, original);
+  await panel(service.key, { session: null });
+  assert.deepEqual(await panel(service.key, { activate: true }), { enabled: false });
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('Antigravity launch repairs its own plugin on reuse without granting access or resetting custom hooks', async (t) => {
+  const { cfg, storage, key } = await mock(t);
+  atomic(path.join(storage, `console-${cfg.adminPort}.txt`), `${cfg.admin}/#${key}`);
+  const run = (mode) =>
+    promisify(execFile)(
+      process.execPath,
+      ['scripts/bootstrap.mjs', mode, '--headless', '--config', cfg.filename],
+      { cwd: base, env: { ...process.env, ORBIT_HOME: storage }, windowsHide: true, timeout: 15000 },
+    );
+  const dir = path.join(storage, 'plugins', 'orbit-workbench');
+  const hooks = path.join(dir, 'hooks.json');
+  const wrapper = path.join(dir, 'hook.mjs');
+  await run('browser');
+  assert.ok(!fs.existsSync(dir));
+  const first = await run('antigravity');
+  assert.ok(first.stdout.includes(dir));
+  assert.match(first.stdout, /插件已更新/);
+  assert.equal(fs.existsSync(path.join(cfg.state, 'conversations.json')), false);
+  assert.equal(fs.existsSync(path.join(cfg.state, 'panel.json')), false);
+  const original = fs.readFileSync(wrapper, 'utf8');
+  assert.ok(!original.includes(key));
+  fs.utimesSync(hooks, 10000, 10000);
+  const time = fs.statSync(hooks).mtimeMs;
+  fs.writeFileSync(wrapper, 'old');
+  await run('antigravity');
+  assert.equal(fs.readFileSync(wrapper, 'utf8'), original);
+  assert.equal(fs.statSync(hooks).mtimeMs, time);
+  const unchanged = await run('antigravity');
+  assert.doesNotMatch(unchanged.stdout, /插件已更新/);
+  const disabled = { 'orbit-activity': { enabled: false } };
+  save(hooks, disabled);
+  const next = await run('antigravity');
+  assert.match(next.stderr, /Custom hooks.json/);
+  assert.match(next.stdout, /已复用运行中的 Orbit/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(hooks, 'utf8')), disabled);
 });
 
 test('saved preferences survive the two-launcher upgrade; browser failures keep the console available manually', async (t) => {
@@ -185,7 +310,7 @@ test('one-click CLI pins the right profile, reuses a running service, restores i
     assert.match(again.stdout, /已复用运行中的 Orbit/);
     assert.ok(!again.stdout.includes(grant.value));
     assert.equal((await api(key, 'state')).status, 200);
-    save(file, { ...raw, readOnly: false });
+    save(file, { ...raw, ignore: ['other/'] });
     await assert.rejects(
       node('browser', '--headless'),
       (e) => e.code === 1 && e.stderr.includes('正在运行的项目或配置不同'),
@@ -293,7 +418,7 @@ test(
     assert.match(await tip.innerText(), /重启后/);
     await page.keyboard.press('Escape');
     await tip.waitFor({ state: 'hidden' });
-    const preset = region('命令执行').getByLabel('全局权限预设', { exact: true });
+    const preset = region('操作权限').getByLabel('全局权限预设', { exact: true });
     assert.equal(await preset.isVisible(), false);
     await page.locator('#permission-settings summary').click();
     await preset.waitFor();

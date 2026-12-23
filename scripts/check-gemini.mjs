@@ -1,5 +1,6 @@
 // A real endpoint preflight, not a client: never register, pair or refresh on Gemini's behalf.
 import path from 'node:path';
+import { globalMode } from '../src/permissions.mjs';
 import { parseArgs } from 'node:util';
 import { getConfig, home } from '../src/config.mjs';
 import { runningProfile } from '../src/startup.mjs';
@@ -58,9 +59,14 @@ async function discovery(origin, mcpPath) {
 try {
   const { values } = parseArgs({ options: { config: { type: 'string' } } });
   const cfg = getConfig(values.config ? path.resolve(values.config) : path.join(home, 'gemini-demo.json'));
-  if (!cfg.readOnly || cfg.allowPush) throw new Error();
+  if (
+    globalMode(cfg.storage) !== 'review' ||
+    path.dirname(cfg.root) !== cfg.storage ||
+    !/^(gemini-)?playground-[\w-]+$/.test(path.basename(cfg.root))
+  )
+    throw new Error();
   const running = await runningProfile(cfg, path.join(home, `console-${cfg.adminPort}.txt`));
-  if (!running) throw new Error();
+  if (!running || running.state.root !== cfg.root) throw new Error();
   const { connection, evidence } = running.state;
   const { reconnect, authorized, restored, state } = connection;
   const { mcpPath, oauthEnabled } = readEndpoint(cfg);
@@ -87,7 +93,7 @@ try {
   else if (!cfg.publicOrigin || !reconnect || !Array.isArray(evidence)) process.exitCode = 2;
 } catch {
   console.error(
-    'Expected a running read-only Orbit demo with allowPush disabled. Check --config and ORBIT_HOME.',
+    'Expected a running isolated Orbit playground in Approval mode. Check --config and ORBIT_HOME.',
   );
   process.exitCode = 1;
 }

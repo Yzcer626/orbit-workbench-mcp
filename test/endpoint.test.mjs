@@ -11,6 +11,7 @@ import { serve } from '../src/http.mjs';
 import { Workbench } from '../src/workbench.mjs';
 import { endpointFile, readEndpoint } from '../src/endpoint.mjs';
 import { connectFunnel } from '../src/funnel.mjs';
+import { launch as launchBrowser } from '../src/browser.mjs';
 
 test('per-project seed, tray URL and live sign-in setting survive restart independently of grants', async (t) => {
   const { w, cfg } = await fixture(t);
@@ -160,6 +161,31 @@ test('automatic first-run setup opens only Tailscale approvals and waits for the
   assert.equal(session.error, undefined);
 });
 
+test('Funnel waits for Tailscale startup and the current node name after login', async (t) => {
+  const { cfg } = await fixture(t, { funnel: true, publicOrigin: origin });
+  const states = [status('', 'NoState'), status('', 'NeedsLogin'), status('', 'Starting'), status()];
+  const commands = [];
+  const session = await connectFunnel(cfg, {
+    browser: assert.fail,
+    run: async (_cli, args) => (args[0] === 'status' ? states.shift() : { stdout: 'null' }),
+    launch: (_cli, [cmd]) =>
+      proxy((child) => {
+        commands.push(cmd);
+        if (cmd === 'up') child.disconnect();
+        else child.stdout.write(origin + '/\n');
+      }),
+  });
+  t.after(() => session.close?.());
+  assert.equal(session.error, undefined);
+  assert.deepEqual(commands, ['up', 'funnel']);
+  const pending = await connectFunnel(cfg, {
+    run: async () => status('', 'NoState'),
+    launch: assert.fail,
+    timeout: 10,
+  });
+  assert.match(pending.error, /not ready/);
+});
+
 test('a canceled, missing or timed-out installer explains local fallback without starting login', async (t) => {
   const { cfg } = await fixture(t);
   const run = async () => {
@@ -247,12 +273,14 @@ test('failed or interrupted forwarding is visible in the console and does not er
     (await fetch(cfg.admin + '/api/state', { headers: { 'x-orbit-admin': service.key } })).json();
   const first = await state();
   assert.equal(first.funnel.active, true);
+  assert.ok(!readEndpoint(cfg).offline);
   assert.equal(first.endpoint, origin + readEndpoint(cfg).mcpPath);
   launch.mock.calls[0].result.disconnect(1);
   const next = await state();
   assert.equal(next.funnel.active, false);
   assert.match(next.funnel.error, /not running/);
   assert.equal(next.endpoint, first.endpoint);
+  assert.equal(readEndpoint(cfg).offline, true);
   assert.equal(next.oauthEnabled, false);
   assert.deepEqual(load(cfg.filename), raw);
   await service.close();
@@ -262,6 +290,65 @@ test('failed or interrupted forwarding is visible in the console and does not er
   t.after(() => offline.close());
   assert.equal(offline.auth.resource.href, first.endpoint);
   assert.equal(readEndpoint(cfg).endpoint, first.endpoint);
+  assert.equal(readEndpoint(cfg).offline, true);
   assert.match(offline.funnel.error, /Sign in/);
   assert.deepEqual(load(cfg.filename), raw);
 });
+
+test(
+  'MCP copy uses the displayed project URL and hides a disconnected HTTPS endpoint',
+  { skip: process.env.ORBIT_BROWSER_TEST !== '1' },
+  async (t) => {
+    const browser = await launchBrowser('auto');
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 360, height: 680 } });
+    page.setDefaultTimeout(5000);
+    // Exercise both clipboard paths without replacing the desktop clipboard.
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          async writeText(value) {
+            if (window.denied) throw Error('NotAllowedError');
+            window.copied = value;
+          },
+        },
+      });
+      document.execCommand = (command) => {
+        const field = document.activeElement;
+        if (command !== 'copy' || field.tagName !== 'TEXTAREA') return false;
+        window.copied = field.value.slice(field.selectionStart, field.selectionEnd);
+        return true;
+      };
+    });
+    for (const remote of [false, true]) {
+      const { w, cfg } = await fixture(t, remote ? { funnel: true, publicOrigin: origin } : {});
+      const service = await serve(w, false, undefined, {
+        oneClick: true,
+        publish: remote ? () => ({}) : undefined,
+      });
+      t.after(() => service.close());
+      await page.goto(cfg.admin + '/#' + service.key);
+      await page.locator('[data-tab=connect]').click();
+      const row = page.locator('.endpoint');
+      const url = service.auth.resource.href;
+      assert.equal(await row.locator('code').innerText(), url);
+      if (!remote) assert.match(await row.innerText(), /本机 MCP/);
+      for (const denied of [false, true]) {
+        await page.evaluate((denied) => {
+          window.denied = denied;
+          window.copied = '';
+        }, denied);
+        await row.getByRole('button', { name: '复制', exact: true }).click();
+        assert.equal(await page.evaluate(() => window.copied), url);
+        assert.equal(await page.locator('dialog[open], .copy-buffer').count(), 0);
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (remote) {
+        service.funnel.error = 'offline';
+        await page.getByRole('button', { name: '刷新', exact: true }).click();
+        await row.waitFor({ state: 'detached' });
+        assert.ok(!(await page.locator('#content').innerText()).includes(url));
+      }
+    }
+  },
+);

@@ -34,13 +34,20 @@ export function pinnedProfile(storage) {
   );
   return pinned;
 }
-export function pinProfile(cfg, enabled) {
+export function pinProfile(cfg, enabled, active = cfg) {
   ensure(
     typeof enabled === 'boolean' && cfg.filename && fs.existsSync(cfg.filename),
     'Invalid launch profile',
   );
   const file = pinFile(cfg.storage);
-  if (enabled) save(file, { filename: cfg.filename, projectId: cfg.projectId });
+  if (enabled)
+    save(file, {
+      filename: cfg.filename,
+      projectId: cfg.projectId,
+      ...(active.projectId !== cfg.projectId && {
+        workspace: { root: active.root, projectId: active.projectId },
+      }),
+    });
   else if (pinnedProfile(cfg.storage)?.filename === cfg.filename) fs.unlinkSync(file);
 }
 export async function runningProfile(cfg, link) {
@@ -136,6 +143,7 @@ async function openApp(options, signal) {
     '-File',
     path.join(base, 'scripts', 'antigravity.ps1'),
   ];
+  if (options.orbitPanel) args.push('-OrbitPanel');
   if (!options.openGemini) args.push('-AppOnly');
   if (options.reuseTab) args.push('-ReuseTab');
   if (options.projectName) args.push('-ProjectName', options.projectName);
@@ -144,8 +152,10 @@ async function openApp(options, signal) {
     args,
     { cwd: base, windowsHide: true, signal, timeout: 70000, env: trimmedEnv(), maxBuffer: 4096 },
   );
-  const result = stdout.trim();
-  return outcomes.has(result) ? result : 'unsupported';
+  const [status, panel] = stdout.trim().split('|');
+  if (!outcomes.has(status)) return 'unsupported';
+  if (!options.orbitPanel) return status;
+  return { status, panel: ['opened', 'reused'].includes(panel) ? panel : 'missing' };
 }
 export class Startup {
   constructor(cfg, oneClick = false, run = openApp, browser = openBrowser) {
@@ -154,7 +164,6 @@ export class Startup {
     this.browser = browser;
     this.tickets = new Map();
     this.controller = new AbortController();
-    this.identity = profileId(cfg);
     const file = optionsFile(cfg);
     const saved = load(file, null);
     // Older profiles could force Antigravity on regular starts. The launcher now decides.
@@ -163,6 +172,15 @@ export class Startup {
     if (!saved && oneClick) save(file, this.options);
     this.status = 'idle';
   }
+  get identity() {
+    return profileId(this.cfg);
+  }
+  ticket() {
+    const ticket = token();
+    if (this.tickets.size >= 8) this.tickets.delete(this.tickets.keys().next().value);
+    this.tickets.set(ticket, Date.now() + 60000);
+    return ticket;
+  }
   consumeTicket(ticket) {
     const expires = this.tickets.get(ticket);
     this.tickets.delete(ticket);
@@ -170,11 +188,11 @@ export class Startup {
   }
   async launch(mode) {
     ensure(mode === 'browser' || mode === 'antigravity', 'Invalid startup settings');
+    // App launches never mint a web console ticket or invoke the system browser.
+    if (mode === 'antigravity') return this.open(true);
     // Never put the console's long-lived admin key on a browser command line.
     // Only the local console can redeem this short-lived, single-use fragment.
-    const ticket = token();
-    if (this.tickets.size >= 8) this.tickets.delete(this.tickets.keys().next().value);
-    this.tickets.set(ticket, Date.now() + 60000);
+    const ticket = this.ticket();
     let consoleOpened = true;
     try {
       await this.browser(`${this.cfg.admin}/#open=${ticket}`);
@@ -182,7 +200,6 @@ export class Startup {
       this.tickets.delete(ticket);
       consoleOpened = false;
     }
-    if (mode === 'antigravity') return { consoleOpened, ...(await this.open()) };
     let status = 'consoleOnly';
     if (this.options.openGemini) {
       try {
@@ -195,11 +212,15 @@ export class Startup {
     if (!this.pending) this.status = status;
     return { consoleOpened, status };
   }
-  state() {
+  state(active = this.cfg) {
     let pinned = false;
     // A broken default shortcut must not prevent access to a running console.
     try {
-      pinned = pinnedProfile(this.cfg.storage)?.filename === this.cfg.filename;
+      const saved = pinnedProfile(this.cfg.storage);
+      pinned =
+        !!saved &&
+        saved.filename === this.cfg.filename &&
+        (saved.workspace?.projectId ?? saved.projectId) === active.projectId;
     } catch {}
     return {
       options: this.options,
@@ -217,18 +238,23 @@ export class Startup {
     save(optionsFile(this.cfg), options);
     this.options = options;
     auth.reconnect = options.reconnect;
-    return this.state();
+    return this.state(auth.w?.cfg);
   }
-  open() {
-    if (this.pending) return this.pending;
+  open(orbitPanel = false) {
+    if (this.pending) {
+      if (orbitPanel && !this.openingPanel) return this.pending.then(() => this.open(true));
+      return this.pending;
+    }
+    this.openingPanel = orbitPanel;
     this.status = 'opening';
     this.pending = Promise.resolve()
-      .then(() => this.run(this.options, this.controller.signal))
+      .then(() => this.run({ ...this.options, orbitPanel }, this.controller.signal))
       .catch((e) => (e.killed ? 'timeout' : 'unsupported'))
-      .then((status) => {
-        this.status = status;
+      .then((result) => {
+        const outcome = typeof result === 'string' ? { status: result } : result;
+        this.status = outcome.status;
         this.pending = null;
-        return { status };
+        return outcome;
       });
     return this.pending;
   }

@@ -113,11 +113,18 @@ test('both launchers reuse one automatic public URL and stop their own proxy on 
   };
   try {
     const first = await start('antigravity');
+    const plugin = path.join(storage, 'plugins', 'orbit-workbench');
+    assert.equal(load(path.join(plugin, 'plugin.json')).name, 'orbit-workbench');
+    assert.equal(load(path.join(plugin, 'mcp_config.json')).mcpServers.panel.env.ORBIT_HOME, storage);
+    assert.ok(fs.existsSync(path.join(plugin, 'hook.mjs')));
+    assert.ok(load(path.join(plugin, 'hooks.json'))['orbit-activity'].PreInvocation);
+    assert.equal(first.panel, undefined);
+    assert.equal(fs.existsSync(path.join(storage, 'panel.json')), false);
     const profiles = path.join(storage, 'profiles');
     const file = path.join(profiles, fs.readdirSync(profiles)[0]);
     const cfg = load(file);
     assert.equal(cfg.root, root);
-    assert.equal(cfg.readOnly, true);
+    assert.equal(cfg.readOnly, undefined);
     assert.equal(cfg.commands, undefined);
     assert.equal(cfg.workflows, undefined);
     assert.equal(cfg.publicOrigin, 'https://orbit.test.ts.net');
@@ -125,7 +132,7 @@ test('both launchers reuse one automatic public URL and stop their own proxy on 
     assert.match(first.endpoint, /^https:\/\/orbit\.test\.ts\.net\/[\w-]{32}\/mcp$/);
     assert.equal(first.oauthEnabled, false);
     assert.equal(first.funnel.active, true);
-    assert.equal(cfg.allowPush, false);
+    assert.equal(cfg.allowPush, undefined);
     assert.notEqual(cfg.adminPort, 4317);
     assert.equal(find(), `console-${cfg.adminPort}.txt`);
     const second = await run(process.execPath, args('browser'), options);
@@ -164,7 +171,7 @@ test('both launchers reuse one automatic public URL and stop their own proxy on 
   }
 });
 
-test('isolated Gemini demo defaults to read only, doctor and panel builder expose no credentials; stop targets the private service', async (t) => {
+test('isolated Gemini demo uses global permissions, doctor and panel builder expose no credentials; stop targets the private service', async (t) => {
   const { storage, cfg } = await fixture(t);
   const options = {
     cwd: base,
@@ -189,10 +196,10 @@ test('isolated Gemini demo defaults to read only, doctor and panel builder expos
   const file = path.join(storage, 'gemini-demo.json');
   const config = load(file);
   assert.equal(config.publicOrigin, '');
-  assert.equal(config.readOnly, true);
+  assert.equal(config.readOnly, undefined);
   assert.equal(config.commands, undefined);
   assert.equal(config.workflows, undefined);
-  assert.equal(config.allowPush, false);
+  assert.equal(config.allowPush, undefined);
   save(file, { ...config, adminPort: cfg.adminPort, mcpPort: cfg.mcpPort, funnel: false });
   const child = spawn(process.execPath, ['scripts/bootstrap.mjs', 'browser', '--headless'], {
     ...options,

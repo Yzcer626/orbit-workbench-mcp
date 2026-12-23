@@ -1,5 +1,7 @@
 import fs from 'node:fs';
-import { lockWorkspace, save, load, token, ensure, errorText } from './common.mjs';
+import { Workspaces, workspaceFolder } from './workspaces.mjs';
+import { PanelAccess } from './panel-access.mjs';
+import { atomic, lockWorkspace, token, ensure, errorText } from './common.mjs';
 import { Startup, pinProfile } from './startup.mjs';
 import { diagnostics } from './system.mjs';
 import express from 'express';
@@ -28,10 +30,11 @@ function appBase() {
   });
   return app;
 }
-function rpcApp(app, w, auth) {
-  const { issuer, mcpPort, publicOrigin } = w.cfg;
+function rpcApp(app, auth) {
+  const { issuer, mcpPort, publicOrigin } = auth.cfg;
   const hosts = new Set([new URL(issuer).host, `127.0.0.1:${mcpPort}`, `localhost:${mcpPort}`]);
   app.use((req, res, next) => {
+    req.workbench = auth.w;
     if (!hosts.has(req.headers.host)) return res.sendStatus(403);
     if (
       !publicOrigin &&
@@ -50,6 +53,8 @@ function rpcApp(app, w, auth) {
   app.all('/mcp', (_req, res) => res.sendStatus(404));
   app.get('/health', (_req, res) => res.json({ ok: true }));
   app.post(mcp, check, express.json({ limit: '2500kb', inflate: false }), async (req, res) => {
+    const w = req.workbench;
+    if (w !== auth.w) return res.sendStatus(409);
     const session = req.auth.extra.sessionId;
     ensure(w.sessions.has(session), 'Session expired');
     // HTTP 200 alone includes discovery, JSON-RPC errors and failed tool calls.
@@ -77,8 +82,12 @@ function rpcApp(app, w, auth) {
     if (!res.headersSent) res.status(err.status || 500).json({ error: 'Request could not be processed' });
   });
 }
-function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
-  const expected = new URL(w.cfg.admin);
+function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
+  const expected = new URL(auth.cfg.admin);
+  const endpointState = () => ({
+    endpoint: auth.resource?.href,
+    funnel: funnel && { active: !funnel.error, error: funnel.error },
+  });
   app.use((req, res, next) => {
     if (
       req.headers.host !== expected.host ||
@@ -88,24 +97,30 @@ function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
       return res.sendStatus(403);
     next();
   });
+  app.get('/panel/link', (req, res) => {
+    const link = spaces.panel.link(req);
+    if (!link) return res.sendStatus(401);
+    res.json(link);
+  });
   app.get('/panel/status', (req, res) => {
-    if (!panel.key || !sameSecret(req.get('x-orbit-panel'), panel.key)) return res.sendStatus(401);
-    const { projectId, root, remote, readOnly, reviews, permissions, sessions, artifacts } = w.state();
-    const chosen = sessions.find((s) => s.id === panel.session);
+    if (!spaces.panel.key || !sameSecret(req.get('x-orbit-panel'), spaces.panel.key))
+      return res.sendStatus(401);
+    if (!spaces.panel.session || !spaces.panel.selected()) return res.sendStatus(403);
+    const { projectId, root, remote, reviews, permissions, sessions, artifacts } = auth.w.state();
+    const chosen = sessions.find((s) => s.id === spaces.panel.session);
     if (!chosen) return res.sendStatus(403);
     res.json({
       projectId,
-      locale: preferredLocale(w.cfg.storage),
+      locale: preferredLocale(auth.cfg.storage),
       project: path.basename(root),
       remote,
-      readOnly,
       permissions,
       reviews: reviews
         .slice(0, 18)
         .map(({ id, kind, at, status, verification }) => ({ id, kind, at, status, verification })),
-      jobs: w.jobs.list(),
+      jobs: auth.w.jobs.list(),
       artifacts: artifacts.map(({ kind, at }) => ({ kind, at })),
-      checkpoints: w.ws.list().map(({ id, status, at }) => ({ id, status, at })),
+      checkpoints: auth.w.ws.list().map(({ id, status, at }) => ({ id, status, at })),
       selected: chosen.branch ? { id: chosen.branch.slice(0, 8), type: 'Bound conversation' } : null,
     });
   });
@@ -117,47 +132,98 @@ function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
   app.use(
     '/api',
     (req, res, next) => {
-      if (!sameSecret(req.get('x-orbit-admin'), key)) return res.sendStatus(401);
+      if (!sameSecret(req.get('x-orbit-admin'), key)) {
+        if (!spaces.panel.authorized(req)) return res.sendStatus(401);
+        req.panelView = true;
+      }
       const locale = req.get('x-orbit-locale');
-      req.orbitLocale = supportedLocale(locale) ? locale : preferredLocale(w.cfg.storage) || 'zh-CN';
+      req.orbitLocale = supportedLocale(locale) ? locale : preferredLocale(auth.cfg.storage) || 'zh-CN';
       next();
     },
     express.json({ limit: '512kb', inflate: false }),
+    (req, res, next) => {
+      // Recheck the selector and grant after reading the body, before dispatch.
+      if (req.panelView && !spaces.panel.authorized(req)) return res.sendStatus(401);
+      const project = req.get('x-orbit-project');
+      if (project && project !== auth.w.cfg.projectId)
+        return res.status(409).json({ error: 'Workspace root changed' });
+      next();
+    },
   );
+  app.get('/api/workspace', (req, res) => {
+    if (stdio) return res.sendStatus(403);
+    res.json({ projectId: auth.w.cfg.projectId, root: auth.w.cfg.root });
+  });
+  app.post('/api/workspaces/pick', async (req, res) => {
+    if (!startup) return res.sendStatus(403);
+    res.json(
+      req.panelView ? await spaces.panel.chooseFolder(req) : workspaceFolder(auth.w.cfg, req.body?.root),
+    );
+  });
+  app.post('/api/workspaces/open', async (req, res) => {
+    if (!req.panelView || !startup) return res.sendStatus(403);
+    res.json(await spaces.panel.openFolder(req, spaces));
+  });
+  app.get('/api/workspaces', (req, res) => {
+    if (!startup) return res.sendStatus(403);
+    res.json(spaces.list(req.panelView));
+  });
+  app.post('/api/workspaces', async (req, res) => {
+    if (req.panelView || !startup) return res.sendStatus(403);
+    const { root, projectId, source, expectedMode } = req.body;
+    res.json(
+      await spaces.open({ root, projectId }, expectedMode, () => {
+        ensure(source === auth.w.cfg.projectId, 'Workspace root changed');
+      }),
+    );
+  });
   app.get('/api/state', (req, res) => {
     auth.prune();
-    const locale = preferredLocale(w.cfg.storage);
+    spaces.panel.prune();
+    const locale = preferredLocale(auth.cfg.storage);
     res.json({
-      ...w.state(locale || req.orbitLocale),
+      ...auth.w.state(locale || req.orbitLocale),
       stdio,
-      endpoint: auth.resource?.href,
-      funnel: funnel && { active: !funnel.error, error: funnel.error },
-      oauthEnabled: !stdio && oauthEnabled(w.cfg),
-      panel: panel.session,
+      ...endpointState(),
+      oauthEnabled: !stdio && oauthEnabled(auth.cfg),
+      panel: spaces.panel.session,
+      panelControl: !!spaces.panel.control,
+      panelPairing: !!spaces.panel.until,
+      panelRemembered: spaces.panel.remembered(),
       locale,
-      startup: startup?.state(),
+      startup: startup?.state(auth.w.cfg),
       connection: startup && auth.status(),
     });
   });
   app.get('/api/startup', (_req, res) => {
     ensure(startup, 'No HTTP transport in stdio mode');
     auth.prune();
-    res.json({ identity: startup.identity, connection: auth.status(), evidence: auth.evidence });
+    res.json({
+      identity: startup.identity,
+      projectId: auth.w.cfg.projectId,
+      root: auth.w.cfg.root,
+      ...endpointState(),
+      connection: auth.status(),
+      evidence: auth.evidence,
+      appPanel: true,
+      panelConsole: true,
+    });
   });
   app.post('/api/startup', (req, res) => {
     ensure(startup, 'No HTTP transport in stdio mode');
     const saved = startup.update(req.body, auth);
-    if (panel.session && !w.sessions.has(panel.session)) panel.set(null);
+    spaces.panel.prune();
     res.json(saved);
   });
   app.post('/api/startup/default', (req, res) => {
     ensure(startup, 'No HTTP transport in stdio mode');
-    pinProfile(w.cfg, req.body?.enabled);
-    res.json(startup.state());
+    pinProfile(auth.cfg, req.body?.enabled, auth.w.cfg);
+    res.json(startup.state(auth.w.cfg));
   });
   app.post('/api/launch', async (req, res) => {
     ensure(startup, 'No HTTP transport in stdio mode');
     const fields = Object.keys(req.body || {});
+    if (req.panelView && fields.length) return res.sendStatus(403);
     ensure(
       !Array.isArray(req.body) && fields.every((field) => field === 'mode'),
       'Invalid startup settings',
@@ -165,37 +231,50 @@ function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
     res.json(fields.length ? await startup.launch(req.body.mode) : await startup.open());
   });
   app.post('/api/preferences', (req, res) => {
-    saveLocale(w.cfg.storage, req.body?.locale);
+    saveLocale(auth.cfg.storage, req.body?.locale);
     res.json({ locale: req.body.locale });
   });
-  app.get('/api/diagnostics', async (_req, res) => res.json(await diagnostics(w.cfg)));
+  app.get('/api/diagnostics', async (_req, res) => res.json(await diagnostics(auth.cfg)));
   app.post('/api/stop', (_req, res) => {
     res.json({ ok: true });
     setImmediate(stop);
   });
   app.post('/api/panel', (req, res) => {
-    const { session } = req.body;
-    if (session) ensure(w.sessions.has(session), 'Select a session');
-    panel.set(session);
-    res.json({ enabled: !!panel.key });
+    const { session, remember, activate, offer, code, cancel } = req.body;
+    // A paired view may disconnect itself, not issue or delegate grants.
+    if (req.panelView && (session !== null || Object.keys(req.body).length !== 1))
+      return res.sendStatus(403);
+    if (offer === true) return res.json(spaces.panel.offer());
+    if (cancel === true) {
+      spaces.panel.cancel();
+      return res.json({ ok: true });
+    }
+    if (code !== undefined) return res.json(spaces.panel.approve(code));
+    if (activate === true) return res.json(spaces.panel.activate());
+    if (session) ensure(auth.w.sessions.has(session), 'Select a session');
+    ensure(!remember || session === 'console', 'Select the local console');
+    spaces.panel.set(session);
+    if (remember || !session) spaces.panel.remember(!!remember);
+    res.json({ enabled: !!spaces.panel.key });
   });
-  app.get('/api/permissions', (_req, res) => res.json(w.permissions.resolve()));
+  app.get('/api/permissions', (_req, res) => res.json(auth.w.permissions.resolve()));
   app.post('/api/permissions', (req, res) => {
-    w.updatePolicy(req.body);
+    auth.w.updatePolicy(req.body);
     res.json({ ok: true });
   });
   app.post('/api/conversations/:action', async (req, res) =>
-    res.json(await w.conversation(req.params.action, { ...req.body, locale: req.orbitLocale })),
+    res.json(await auth.w.conversation(req.params.action, { ...req.body, locale: req.orbitLocale })),
   );
   app.post('/api/auth/:mode', (req, res) => {
     ensure(!stdio, 'No HTTP transport in stdio mode');
     if (req.params.mode === 'oauth') {
-      saveEndpoint(w.cfg, auth.resource, req.body?.oauthEnabled);
+      saveEndpoint(auth.cfg, auth.resource, req.body?.oauthEnabled, funnel);
       return res.json({ oauthEnabled: req.body.oauthEnabled });
     }
     if (req.params.mode === 'reset') {
       auth.reset();
-      panel.set(null);
+      spaces.panel.remember(false);
+      spaces.panel.set(null);
       return res.json({ ok: true });
     }
     if (req.params.mode === 'pair') return res.json(auth.makePairing());
@@ -205,25 +284,31 @@ function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
   app.post('/api/reviews/:id/:action', async (req, res) => {
     const { id, action } = req.params;
     ensure(['approve', 'deny'].includes(action), 'Invalid decision');
-    res.json(await w.decide(id, action === 'approve'));
+    res.json(await auth.w.decide(id, action === 'approve'));
   });
   app.get('/api/images/:id', async (req, res) => {
-    const image = (await w.review(req.params.id)).result?.image;
+    const image = (await auth.w.review(req.params.id)).result?.image;
     ensure(image, 'No screenshot');
     res.json(image);
   });
   app.post('/api/jobs', (req, res) => {
     const { expectedMode, ...input } = req.body;
-    res.json(w.run(input, 'console', { expectedMode }));
+    res.json(auth.w.run(input, 'console', { expectedMode }));
   });
   app.get('/api/jobs/:id', async (req, res) =>
-    res.json(await w.jobs.logs(req.params.id, 0, req.orbitLocale)),
+    res.json(await auth.w.jobs.logs(req.params.id, 0, req.orbitLocale)),
   );
-  app.post('/api/jobs/:id/stop', async (req, res) => res.json(await w.jobs.stop(req.params.id)));
-  app.get('/api/notes/:id', (req, res) => res.json(w.note(req.params.id)));
-  app.get('/api/checkpoints', (_req, res) => res.json(w.ws.list()));
+  app.post('/api/jobs/:id/stop', async (req, res) => res.json(await auth.w.jobs.stop(req.params.id)));
+  app.get('/api/notes/:id', (req, res) => res.json(auth.w.note(req.params.id)));
+  app.get('/api/checkpoints', (_req, res) => res.json(auth.w.ws.list()));
   app.post('/api/checkpoints/:id', (req, res) =>
-    res.json(w.propose({ title: `Restore ${req.params.id}`, checkpoint: req.params.id })),
+    res.json(
+      auth.w.propose(
+        { title: `Restore ${req.params.id}`, checkpoint: req.params.id },
+        'console',
+        req.body?.expectedMode,
+      ),
+    ),
   );
   app.use(express.static(path.join(base, 'ui'), { etag: false, lastModified: false }));
   app.use((err, _req, res, _next) => {
@@ -240,26 +325,19 @@ export async function serve(
   w,
   stdio = false,
   onStop,
-  { oneClick = false, openApp, openBrowser, publish } = {},
+  { oneClick = false, openApp, openBrowser, publish, pickFolder, launchApp = false, workspace } = {},
 ) {
   const key = token();
-  let startup, auth, funnel;
+  const link = path.join(w.cfg.storage, `console-${w.cfg.adminPort}.txt`);
+  const url = `${w.cfg.admin}/#${key}`;
+  let startup, auth, funnel, appLaunch, spaces;
   const servers = [];
-  const file = path.join(w.cfg.storage, 'panel.json');
-  const panel = {
-    set(session) {
-      if (this.key && load(file, {})?.key === this.key) fs.unlinkSync(file);
-      this.key = session ? token() : null;
-      this.session = session;
-      if (this.key) save(file, { key: this.key, port: w.cfg.adminPort, projectId: w.cfg.projectId });
-    },
-  };
   const lock = await lockWorkspace(w.cfg.root);
   const timer = setInterval(() => {
     if (!auth) return;
     try {
       auth.prune();
-      if (panel.session && !w.sessions.has(panel.session)) panel.set(null);
+      spaces.panel.prune();
     } catch {
       console.error('Orbit:', translator(preferredLocale(w.cfg.storage))('error.policyState'));
     }
@@ -268,6 +346,11 @@ export async function serve(
   const close = () =>
     (closing ??= (async () => {
       clearInterval(timer);
+      try {
+        if (fs.readFileSync(link, 'utf8') === url) fs.unlinkSync(link);
+      } catch {
+        /* The link may have already been removed. */
+      }
       startup?.controller.abort();
       // Keep ownership of the port until this instance's proxy has exited.
       await funnel?.close?.();
@@ -278,11 +361,12 @@ export async function serve(
       try {
         auth?.dispose();
         try {
-          panel.set(null);
+          spaces?.panel.set(null);
         } finally {
-          await w.close();
+          await (auth?.w ?? w).close();
         }
       } finally {
+        spaces?.lock?.close();
         lock.close();
       }
     })());
@@ -295,18 +379,34 @@ export async function serve(
     if (stdio) w.openSession('stdio', 'Local stdio');
     else {
       servers.push(await listen(rpc, w.cfg.mcpPort));
-      funnel = await publish?.(w.cfg);
-      if (funnel?.profile) w.cfg = funnel.profile;
       startup = new Startup(w.cfg, oneClick, openApp, openBrowser);
+      // The signed desktop helper needs neither OAuth nor an admin ticket.
+      // Start it after reserving the project and ports, alongside network setup.
+      if (launchApp) appLaunch = startup.launch('antigravity');
+      funnel = await publish?.(w.cfg);
+      if (funnel?.profile) startup.cfg = w.cfg = funnel.profile;
     }
-    const resource = stdio ? undefined : initializeEndpoint(w.cfg);
+    const resource = stdio ? undefined : initializeEndpoint(w.cfg, funnel);
+    if (funnel && !funnel.error) {
+      // The tray reads the status file, not the console's live Funnel state.
+      funnel.onStopped = () => {
+        try {
+          saveEndpoint(w.cfg, resource, oauthEnabled(w.cfg), funnel);
+        } catch (err) {
+          console.warn('Orbit MCP tray:', errorText(err));
+        }
+      };
+    }
     auth = new Provider(w.cfg, w, startup?.options.reconnect, resource);
-    adminApp(admin, w, key, auth, stdio, panel, onStop || close, startup, funnel);
+    spaces = new Workspaces(auth, new PanelAccess(w, pickFolder), startup);
+    if (workspace && startup) await spaces.open(workspace, w.permissions.resolve().mode);
+    adminApp(admin, key, auth, stdio, spaces, onStop || close, startup, funnel);
     if (!stdio) {
-      rpcApp(rpc, w, auth);
+      rpcApp(rpc, auth);
       auth.restore();
     }
-    return { key, auth, close, startup, funnel };
+    atomic(link, url);
+    return { key, auth, close, startup, funnel, appLaunch };
   } catch (err) {
     await close();
     if (err.code === 'EADDRINUSE')

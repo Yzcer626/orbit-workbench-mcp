@@ -12,6 +12,7 @@ sealed class OrbitTray : ApplicationContext
     public sealed class Endpoint
     {
         public string endpoint { get; set; }
+        public bool offline { get; set; }
         public bool oauthEnabled { get; set; }
     }
 
@@ -79,12 +80,14 @@ sealed class OrbitTray : ApplicationContext
         catch (UnauthorizedAccessException) { }
         catch (ArgumentException) { }
         catch (InvalidOperationException) { }
-        var url = data == null ? null : data.endpoint;
+        var url = data == null || data.offline ? null : data.endpoint;
         copy.Enabled = copyItem.Enabled = !String.IsNullOrEmpty(url);
         if (address.Text != url) address.Text = url;
-        var label = copy.Enabled ? "OAuth 登录授权：" + (data.oauthEnabled ? "已开启" : "已关闭") : "状态不可用";
+        var label = data == null ? "状态不可用" : data.offline ? "公网转发未开启" :
+            (url != null && url.StartsWith("http://127.0.0.1:") ? "仅限本机 · " : "") +
+            "OAuth 登录授权：" + (data.oauthEnabled ? "已开启" : "已关闭");
         state.Text = label;
-        status.Text = label + "    ·    在控制台「连接客户端」中切换";
+        status.Text = label + "    ·    在控制台「连接客户端」中查看";
         icon.Text = "Orbit MCP  ·  " + label;
     }
 

@@ -172,6 +172,18 @@ export class Provider {
     this.w?.openSession(sessionId, clientId === 'local' ? 'Local MCP' : 'Gemini OAuth');
     return grant;
   }
+  changeWorkspace(next) {
+    // Issued grants authenticate the service. Pending consent and conversation
+    // bindings refer to the old root and must not be redeemable in the new one.
+    this.pairing = null;
+    this.sessions.clear();
+    this.codes.clear();
+    this.w = next;
+    for (const grant of this.families) {
+      grant.sessionId = uid();
+      next.openSession(grant.sessionId, grant.clientId === 'local' ? 'Local MCP' : 'Gemini OAuth');
+    }
+  }
   makePairing() {
     this.pairing = { value: token(), expiresAt: epoch() + 300 };
     return this.pairing;
@@ -212,10 +224,11 @@ export class Provider {
     res.type('html').send(
       `<!doctype html><html lang="${t.locale}"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t('pair.title')}</title>
 <style>${fs.readFileSync(path.join(base, 'ui', 'style.css'), 'utf8')}</style>
-<body class="pair"><section><small>ORBIT / MCP · ${t(this.cfg.readOnly ? 'readOnly' : 'localPermissions')}</small>
-<h1>${safe(t('pair.prompt', { project: path.basename(this.cfg.root) }))}</h1>
-<p>${t('field.project')} · ${safe(this.cfg.projectId)}</p>
-<p>${t('pair.read')} ${t(this.cfg.readOnly ? 'pair.readOnly' : 'pair.write')}</p>
+<body class="pair"><section><small>ORBIT / MCP · ${t('preset.global')} · ${t.value('mode', this.w.permissions.resolve().mode)}</small>
+<h1>${safe(t('pair.prompt', { project: path.basename(this.w.cfg.root) }))}</h1>
+<p>${t('field.project')} · ${safe(this.w.cfg.projectId)}</p>
+<p>${t('pair.service')}</p>
+<p>${t('pair.read')} ${t('pair.write')}</p>
 <p>${t(this.reconnect ? 'pair.remember' : 'pair.temporary')}</p>
 <p>${t('pair.check')}</p><code>${safe(params.redirectUri)}</code>
 <form method="post" action="/consent"><input type="hidden" name="nonce" value="${nonce}">

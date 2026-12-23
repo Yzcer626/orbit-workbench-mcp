@@ -75,6 +75,7 @@ async function command(args, { cli, launch, browser, timeout, warn }, origin) {
         if (ready && !stopping) {
           session.error = failure;
           warn(failure);
+          session.onStopped?.();
         }
         fail();
       });
@@ -140,10 +141,31 @@ async function initialStatus(settings) {
 
 async function hostname(settings) {
   let state = await initialStatus(settings);
-  if (settings.browser && ['NeedsLogin', 'Stopped', 'Starting', 'NoState'].includes(state?.BackendState)) {
-    settings.notify('cli.tailscaleLogin');
-    await command(['up'], settings);
-    state = await status(settings, ['status', '--json', '--peers=false']);
+  // Windows can report NoState/Starting both during service startup and
+  // after `up` exits. Wait for the actual node name, never use a cached DNS name.
+  const starting = () => ['NoState', 'Starting'].includes(state?.BackendState);
+  const read = () => status(settings, ['status', '--json', '--peers=false']);
+  let deadline = Date.now() + Math.min(settings.timeout, 15000);
+  let attemptedLogin = false;
+  const grace = Date.now() + 1500;
+  for (;;) {
+    const needsLogin = ['NeedsLogin', 'Stopped'].includes(state?.BackendState);
+    if (!attemptedLogin && settings.browser && (needsLogin || (starting() && Date.now() >= grace))) {
+      settings.notify('cli.tailscaleLogin');
+      try {
+        await command(['up'], settings);
+      } catch (err) {
+        if (starting()) throw new Error(en['error.tailscaleStarting']);
+        throw err;
+      }
+      attemptedLogin = true;
+      deadline = Date.now() + Math.min(settings.timeout, 15000);
+    } else if (starting() || (state?.BackendState === 'Running' && !state.Self?.DNSName)) {
+      const remaining = deadline - Date.now();
+      ensure(remaining > 0, en[starting() ? 'error.tailscaleStarting' : 'error.tailscaleDns']);
+      await pause(Math.min(500, remaining));
+    } else break;
+    state = await read();
   }
   const name = state?.Self?.DNSName?.replace(/\.$/, '').toLowerCase();
   ensure(
