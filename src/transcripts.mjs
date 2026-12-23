@@ -42,25 +42,42 @@ export function sourcePath(cfg, raw) {
   ensure(!fs.lstatSync(raw).isSymbolicLink(), 'Linked sources are not supported');
   return file;
 }
-export function discover(cfg, source) {
+export const transcriptKey = (cfg, host, file) => hash([host, cfg.projectId, file].join('\0'));
+
+function sourceTarget(cfg, source) {
   const target = sourcePath(cfg, source.path);
   ensure(target === source.path, 'Source path changed');
   if (fs.statSync(target).isFile()) {
     ensure(path.basename(target) === 'transcript.jsonl', 'Select transcript.jsonl');
-    return [target];
+    return { file: target };
   }
   const dir = path.basename(target) === 'brain' ? target : path.join(target, 'brain');
   ensure(fs.realpathSync.native(dir) === dir, 'Select a brain directory or its parent');
+  return { dir };
+}
+// SessionStart can precede creation of the first log. Match the exact layout now;
+// discover() and readTranscript() still revalidate real files before any read.
+export function coversTranscript(cfg, source, id, candidate) {
+  const { file, dir } = sourceTarget(cfg, source);
+  return (file || path.join(dir, id, ...tail)) === candidate;
+}
+export function discover(cfg, source, hint = {}) {
+  const { file, dir } = sourceTarget(cfg, source);
+  if (file) return [file];
+  // A shared brain can contain logs without workspace metadata. Filter scoped
+  // sources by validated hook keys before opening any transcript.
+  const allowed = source.activity && new Set(source.activity);
+  for (const event of [hint, hint.focus]) if (event?.source === source.id) allowed?.add(event.key);
   const directories = fs
     .readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && uuid.test(e.name));
+    .filter((e) => e.isDirectory() && uuid.test(e.name))
+    .map((e) => path.join(dir, e.name, ...tail))
+    .filter((file) => !allowed || allowed.has(transcriptKey(cfg, source.host, file)));
   ensure(
     directories.length <= 500,
     'More than 500 conversations. Authorize individual transcript.jsonl files instead.',
   );
-  return directories
-    .map((e) => path.join(dir, e.name, ...tail))
-    .filter((file) => fs.existsSync(file) && fs.realpathSync.native(file) === file);
+  return directories.filter((file) => fs.existsSync(file) && fs.realpathSync.native(file) === file);
 }
 function visible(row) {
   if (

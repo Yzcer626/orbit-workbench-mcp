@@ -1,7 +1,14 @@
 import path from 'node:path';
 import { translator } from '../ui/i18n.js';
 import { ensure, hash, load, save, uid, now, clip, errorText } from './common.mjs';
-import { sourceRoots, sourcePath, discover, readTranscript, redact } from './transcripts.mjs';
+import {
+  sourceRoots,
+  sourcePath,
+  discover,
+  readTranscript,
+  redact,
+  transcriptKey,
+} from './transcripts.mjs';
 
 const validTitle = (value) => typeof value === 'string' && value.trim() && value.length <= 160;
 const versionOf = (value) => hash(JSON.stringify(value));
@@ -87,15 +94,18 @@ export class Conversations {
     this.revision = hint.revision;
     let remaining = 96 * 1024 * 1024;
     const next = new Map();
+    const focus = hint.focus;
+    let changed = false;
     this.errors = [];
     for (const source of this.data.sources) {
       try {
-        for (const file of discover(this.cfg, source)) {
+        for (const file of discover(this.cfg, source, hint)) {
           try {
-            const key = hash([source.host, this.cfg.projectId, file].join('\0'));
+            const key = transcriptKey(this.cfg, source.host, file);
             const log = readTranscript(this.cfg, file, this.index.get(key)?.log, remaining);
             remaining -= log.size;
-            const matched = source.id === hint.source && key === hint.key;
+            const focused = source.id === focus?.source && key === focus.key;
+            const matched = focused || (source.id === hint.source && key === hint.key);
             const id = log.nativeId
               ? hash([source.host, this.cfg.projectId, log.nativeId].join('\0'))
               : key;
@@ -103,7 +113,25 @@ export class Conversations {
               ![...next.values()].some((c) => c.id === id),
               'Duplicate conversation ID in authorized sources',
             );
-            next.set(key, { id, host: source.host, file, source: source.id, log, hook: matched });
+            if (source.activity && !source.activity.includes(key)) {
+              source.activity.push(key);
+              changed = true;
+            }
+            next.set(key, {
+              id,
+              host: source.host,
+              file,
+              source: source.id,
+              log,
+              hook: matched || !!source.activity,
+            });
+            // Only move the local history cursor, once per new App activity. Never
+            // change an authenticated session's branch, outstanding reviews or grants.
+            if (focused && source.host === 'app' && focus.revision !== this.data.focusRevision) {
+              this.data.focusRevision = focus.revision;
+              if (!this.data.meta[id]?.archived) this.data.selected = id;
+              changed = true;
+            }
           } catch (e) {
             this.errors.push({ source: source.id, error: errorText(e) });
           }
@@ -113,9 +141,10 @@ export class Conversations {
       }
     }
     this.index = next;
+    if (changed) this.persist();
     return this.list(locale);
   }
-  connect({ host, path: raw, projectId }) {
+  connect({ host, path: raw, projectId, activityOnly }) {
     ensure(
       Object.hasOwn(sourceRoots, host) && projectId === this.cfg.projectId,
       'Confirm source and workspace',
@@ -123,6 +152,8 @@ export class Conversations {
     const file = sourcePath(this.cfg, raw);
     ensure(!this.data.sources.some((s) => s.host === host && s.path === file), 'Source already connected');
     const source = { id: uid(), host, path: file };
+    if (host === 'app' && activityOnly === true && path.basename(file) !== 'transcript.jsonl')
+      source.activity = [];
     discover(this.cfg, source);
     this.data.sources.push(source);
     this.persist();
@@ -154,6 +185,8 @@ export class Conversations {
     this.index.clear();
     this.errors = [];
     this.data.meta = {};
+    delete this.data.focusRevision;
+    for (const source of this.data.sources) if (source.activity) source.activity = [];
     this.data.selected = null;
     this.persist();
     return this.list();

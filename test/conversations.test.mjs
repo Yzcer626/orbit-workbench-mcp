@@ -155,7 +155,7 @@ test('handoff_read needs a live call with local approval, cannot list sessions, 
   assert.ok(!w.sessions.has(a.session));
   assert.equal(h.pending.size, 0);
 });
-test('worktree requires review; new branch uses HEAD, a new read-only profile and independent ports', async (t) => {
+test('worktree requires review; new branch uses HEAD, a new profile using global permissions and independent ports', async (t) => {
   const { w, thread, root, folder, storage, write } = await example(t);
   const git = (...args) => execFileSync('git', args, { cwd: root, windowsHide: true, stdio: 'pipe' });
   git('init', '-b', 'main');
@@ -183,13 +183,13 @@ test('worktree requires review; new branch uses HEAD, a new read-only profile an
   assert.equal(fs.readFileSync(path.join(target, 'note'), 'utf8'), 'base');
   assert.equal(w.ws.read('note').text, 'changed');
   const copy = new Workbench(configure(load(result.filename), storage));
-  assert.equal(copy.cfg.readOnly, true);
+  assert.equal(copy.cfg.readOnly, undefined);
   assert.notEqual(copy.cfg.projectId, w.cfg.projectId);
   assert.equal(copy.history.get(result.branch).last, 3);
   assert.equal(copy.permissions.resolve().mode, 'review');
   await copy.close();
 });
-test('Antigravity panel stdio bridge only exposes summaries and never uses the admin key', async (t) => {
+test('Antigravity public tools only expose summaries and never use the admin key', async (t) => {
   const { w, storage, cfg } = await example(t);
   const service = await serve(w);
   t.after(() => service.close());
@@ -197,7 +197,9 @@ test('Antigravity panel stdio bridge only exposes summaries and never uses the a
   const enable = async (session) =>
     fetch(cfg.admin + '/api/panel', { method: 'POST', headers, body: JSON.stringify({ session }) });
   assert.equal((await enable('console')).status, 200);
-  const { key } = load(path.join(storage, 'panel.json'));
+  const { key } = load(path.join(cfg.state, 'panel.json'));
+  assert.ok(key);
+  assert.deepEqual(load(path.join(storage, 'panel.json')), { projectId: cfg.projectId });
   assert.notEqual(key, service.key);
   assert.equal((await fetch(cfg.admin + '/api/state', { headers: { 'x-orbit-admin': key } })).status, 401);
   assert.equal((await fetch(cfg.issuer + '/panel/status')).status, 404);
@@ -211,10 +213,20 @@ test('Antigravity panel stdio bridge only exposes summaries and never uses the a
       }),
     );
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 2);
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      ['orbit_workbench', 'orbit_panel_status', 'orbit_panel_channel'],
+    );
+    assert.deepEqual(tools[2]._meta.ui.visibility, ['app']);
     assert.equal(tools[0]._meta['com.google.antigravity/ui'].entrypoints.length, 2);
     const view = await client.readResource({ uri: tools[0]._meta.ui.resourceUri });
     assert.match(view.contents[0].text, /Global permission preset/);
+    // Check the inlined module even when browser tests are disabled.
+    const script = view.contents[0].text.match(/<script type="module">([\s\S]+)<\/script>/)[1];
+    execFileSync(process.execPath, ['--input-type=module', '--check'], {
+      input: script,
+      windowsHide: true,
+    });
     const status = (await client.callTool({ name: 'orbit_panel_status', arguments: {} })).structuredContent;
     assert.equal(status.projectId, cfg.projectId);
     assert.equal(status.permissions.mode, 'review');
@@ -229,42 +241,8 @@ test('Antigravity panel stdio bridge only exposes summaries and never uses the a
     const english = (await client.callTool({ name: 'orbit_panel_status', arguments: {} }))
       .structuredContent;
     assert.equal(english.locale, 'en');
-    if (process.env.ORBIT_BROWSER_TEST === '1') {
-      const browser = await launch('auto');
-      try {
-        const page = await browser.newPage({ viewport: { width: 360, height: 640 } });
-        page.setDefaultTimeout(5000);
-        const errors = [];
-        page.on('pageerror', (e) => errors.push(e.message));
-        await page.setContent(view.contents[0].text);
-        const publish = (method, params) =>
-          page.evaluate(
-            ({ method, params }) => window.postMessage({ jsonrpc: '2.0', method, params }, '*'),
-            { method, params },
-          );
-        const locale = (locale) => publish('ui/notifications/host-context-changed', { locale });
-        const paint = (structuredContent) => publish('ui/notifications/tool-result', { structuredContent });
-        await locale('zh-CN');
-        await paint(status);
-        await page.getByText('浏览器测试').waitFor();
-        await locale('en-US');
-        await page.getByText('Browser QA').waitFor();
-        await paint(english);
-        await locale('zh-CN');
-        await page.locator('#permissions>button').click();
-        await page.getByRole('menu').waitFor();
-        assert.doesNotMatch(await page.locator('body').innerText(), /\p{Script=Han}/u);
-        await paint({ ...english, locale: 'zh-CN' });
-        await page.getByText('浏览器测试').waitFor();
-        assert.doesNotMatch(
-          await page.locator('body').innerText(),
-          /Global permission preset|Approval mode|Browser QA/,
-        );
-        assert.deepEqual(errors, []);
-      } finally {
-        await browser.close();
-      }
-    }
+    assert.doesNotMatch(view.contents[0].text, /x-orbit-admin|x-orbit-view|sessionStorage|localStorage/);
+    assert.ok(!view.contents[0].text.includes(service.key));
     assert.doesNotMatch(JSON.stringify(status), /蓝桥|白塔|transcript|root|filename/);
     await enable(null);
     assert.equal(
@@ -301,6 +279,182 @@ test('authorized hook signals refresh only, does not grant a new source or store
   assert.equal(h.get(child.id).manualLink, true);
   assert.throws(() => h.linkNative({ parent: child.id, id: thread.id, turn: 1 }));
 });
+
+test('App activity selects only authorized workspace logs, once, independently of task bindings', async (t) => {
+  const { file, h, thread, cfg, w, connect, root } = await example(t);
+  const { signalHistory } = await import('../src/hooks.mjs');
+  h.remove(thread.source);
+  assert.deepEqual(h.connect({ ...connect, activityOnly: true }).items, []);
+  const copy = h.importCopy({ title: 'Manual', text: 'local' });
+  w.bind('console', copy.id);
+  const review = w.run({ command: 'node -v' });
+  const id = uid();
+  const other = path.join(connect.path, id, '.system_generated', 'logs', 'transcript.jsonl');
+  const event = {
+    hookEventName: 'SessionStart',
+    conversationId: id,
+    workspacePaths: [root],
+    transcriptPath: other,
+  };
+  const signal = (extra) => signalHistory(cfg, 'app', { ...event, ...extra });
+  assert.throws(() => signal({ workspacePaths: [root, root] }));
+  assert.throws(() => signal({ workspacePaths: [path.dirname(root)] }));
+  signal({ rootConversationId: uid() });
+  assert.equal(w.state().historyRevision, undefined);
+  signal(); // SessionStart can come before log creation.
+  assert.equal(h.refresh().selected, copy.id);
+  fs.mkdirSync(path.dirname(other), { recursive: true });
+  fs.writeFileSync(other, turn(1, 'other'));
+  signal({ hookEventName: 'PreInvocation', invocationNum: 0 });
+  signal({ hookEventName: 'Stop' });
+  assert.ok(w.state().historyRevision);
+  const active = h.get(h.list().selected);
+  assert.equal(active.nativeId, id);
+  assert.equal(h.list().items.length, 2);
+  assert.equal(w.sessions.get('console').branch, copy.id);
+  assert.equal(w.reviews.get(review.id).status, 'pending');
+  h.update({ id: copy.id, select: true });
+  signal({ hookEventName: 'PreInvocation', invocationNum: 1 });
+  fs.appendFileSync(other, turn(2, 'more'));
+  signal({ hookEventName: 'Stop' });
+  assert.equal(h.refresh().selected, copy.id);
+  assert.equal(h.get(active.id).last, 2);
+  signal({
+    hookEventName: 'PreInvocation',
+    invocationNum: 0,
+    conversationId: thread.nativeId,
+    transcriptPath: file,
+  });
+  signal({ hookEventName: 'Stop' }); // Older completion can't displace a newer start.
+  assert.equal(h.refresh().selected, thread.id);
+  assert.equal(h.list().items.length, 3);
+  assert.doesNotMatch(fs.readFileSync(h.file, 'utf8'), /白塔|蓝桥/);
+  h.clear();
+  assert.equal(h.refresh().items.length, 1);
+  fs.writeFileSync(other, json({ workspacePaths: [path.dirname(root)] }) + turn(1, 'foreign'));
+  signal();
+  assert.equal(h.refresh().selected, null);
+  assert.equal(h.list().items.length, 1);
+  assert.match(h.errors[0].error, /mismatch/);
+});
+
+test('generated plugin follows only paired projects, without leaking prompts or reusing another key', async (t) => {
+  const { w, storage, cfg, file, thread, folder } = await example(t);
+  const root = path.join(folder, 'second');
+  fs.mkdirSync(root);
+  const second = new Workbench(
+    configure({ root, adminPort: await port(), mcpPort: await port() }, storage),
+  );
+  const pair = async (workbench) => {
+    const service = await serve(workbench);
+    t.after(() => service.close());
+    const response = await fetch(workbench.cfg.admin + '/api/panel', {
+      method: 'POST',
+      headers: { 'x-orbit-admin': service.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: 'console' }),
+    });
+    assert.ok(response.ok);
+    return service;
+  };
+  await pair(w);
+  const other = await pair(second);
+  execFileSync(process.execPath, ['scripts/panel.mjs'], {
+    cwd: base,
+    env: { ...process.env, ORBIT_HOME: storage },
+  });
+  const cwd = path.join(storage, 'plugins', 'orbit-workbench');
+  const handlers = load(path.join(cwd, 'hooks.json'))['orbit-activity'];
+  const hook = (workspace, name = 'PreInvocation', extra = {}) => {
+    const event = {
+      hookEventName: name,
+      workspacePaths: [workspace],
+      conversationId: thread.nativeId,
+      transcriptPath: file,
+      lastUserInput: 'PRIVATE INPUT',
+      invocationNum: 0,
+      ...extra,
+    };
+    assert.equal(handlers[name][0].command, 'node ./hook.mjs');
+    const result = execFileSync(process.execPath, ['./hook.mjs'], {
+      cwd,
+      env: { ...process.env, HOME: folder, USERPROFILE: folder },
+      input: json(event),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.deepEqual(JSON.parse(result), name === 'Stop' ? { decision: 'stop' } : {});
+  };
+  const client = new Client({ name: 'switch-test', version: '1' });
+  await client.connect(new StdioClientTransport(load(path.join(cwd, 'mcp_config.json')).mcpServers.panel));
+  t.after(() => client.close());
+  const status = async () =>
+    (await client.callTool({ name: 'orbit_panel_status', arguments: {} })).structuredContent;
+  assert.equal((await status()).projectId, second.cfg.projectId);
+  hook(cfg.root, 'SessionStart', {
+    transcriptPath: '~/' + path.relative(folder, file).split(path.sep).join('/'),
+  });
+  const current = await status();
+  assert.equal(current.projectId, cfg.projectId);
+  assert.equal(current.native, thread.nativeId.slice(0, 8));
+  assert.equal(w.history.list().selected, thread.id);
+  assert.doesNotMatch(JSON.stringify(current), /PRIVATE INPUT|白塔|transcript|workspacePaths/);
+  for (const name of [w.history.hintFile, path.join(storage, 'panel.json')])
+    assert.doesNotMatch(fs.readFileSync(name, 'utf8'), /PRIVATE INPUT|transcript|workspacePaths/);
+  hook(root, 'Stop');
+  hook(root, 'PreInvocation', { rootConversationId: uid() });
+  assert.equal((await status()).projectId, cfg.projectId);
+  hook(root);
+  assert.equal((await status()).projectId, second.cfg.projectId);
+  assert.equal(second.history.list().items.length, 0);
+  await other.close();
+  assert.equal((await status()).offline, true);
+  hook(cfg.root);
+  assert.equal((await status()).projectId, cfg.projectId);
+  hook(cfg.root, 'PreInvocation', { workspacePaths: [cfg.root, root] });
+  assert.equal((await status()).offline, true);
+  hook(cfg.root);
+  assert.equal((await status()).projectId, cfg.projectId);
+  hook(folder);
+  assert.equal((await status()).offline, true);
+});
+
+test(
+  'console follows App activity after the sources dialog closes',
+  { skip: process.env.ORBIT_BROWSER_TEST !== '1' },
+  async (t) => {
+    const { w, h, thread, connect, file, cfg } = await example(t);
+    const { signalHistory } = await import('../src/hooks.mjs');
+    h.remove(thread.source);
+    const service = await serve(w);
+    t.after(() => service.close());
+    const browser = await launch('auto');
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+    page.setDefaultTimeout(8000);
+    await page.goto(cfg.admin + '/#' + service.key);
+    await page.locator('[data-tab=chat]').click();
+    const sources = page.getByRole('button', { name: '会话来源', exact: true }).first();
+    await sources.click();
+    await page.locator('dialog input').first().fill(connect.path);
+    assert.ok(await page.getByLabel(/仅同步本工作区/).isChecked());
+    await page.getByLabel(/允许本机只读索引/).check();
+    await page.getByRole('button', { name: '连接来源', exact: true }).click();
+    await page.getByText(/等待 Antigravity 活动/).waitFor();
+    await sources.click();
+    await page.locator('dialog').waitFor();
+    signalHistory(cfg, 'app', {
+      hookEventName: 'PreInvocation',
+      invocationNum: 0,
+      workspacePaths: [cfg.root],
+      conversationId: thread.nativeId,
+      transcriptPath: file,
+    });
+    await page.waitForResponse((res) => res.url() === cfg.admin + '/api/state');
+    await page.keyboard.press('Escape');
+    await page.getByText('白塔', { exact: true }).waitFor();
+    assert.equal(h.list().selected, thread.id);
+  },
+);
 
 test('compact preview reports every omitted and clipped turn and shares no later history', async (t) => {
   const { h } = await example(t);

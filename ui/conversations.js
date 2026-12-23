@@ -32,6 +32,10 @@ let opened = false,
   search = '',
   archived = false,
   compare = false;
+export function resetConversations() {
+  opened = archived = compare = false;
+  search = '';
+}
 export async function conversations(ctx) {
   const { dialog, close, refresh, data } = ctx;
   const forkLabel = t('fork'),
@@ -56,10 +60,24 @@ export async function conversations(ctx) {
         ['cli', t('host.cli')],
       ],
       'app',
-      (key) => (file.value = list.roots[key]),
+      (key) => {
+        file.value = list.roots[key];
+        updateScope();
+      },
     );
     const file = input('', list.roots.app),
-      confirm = check();
+      confirm = check(),
+      scoped = check();
+    scoped.checked = true;
+    const scope = el('label', 'flex', scoped, t('activityOnly'));
+    const consent = el('span');
+    function updateScope() {
+      scope.hidden = host.value !== 'app' || /[\\/]transcript\.jsonl$/i.test(file.value);
+      consent.textContent = t(!scope.hidden && scoped.checked ? 'grantActivity' : 'grantSource');
+      confirm.checked = false;
+    }
+    file.oninput = scoped.onchange = updateScope;
+    updateScope();
     const name = input(t('copyTitle')),
       body = el('textarea');
     dialog(
@@ -68,19 +86,25 @@ export async function conversations(ctx) {
       field(t('source'), host),
       field(t('sourcePath'), file),
       pre(data.root),
-      el('label', 'flex', confirm, t('grantSource')),
+      scope,
+      el('label', 'flex', confirm, consent),
       button(
         t('connectSource'),
         async () => {
           if (!confirm.checked) throw new Error(t('requireSource'));
-          await call('connect', { path: file.value, host: host.value, projectId: data.projectId });
+          await call('connect', {
+            path: file.value,
+            host: host.value,
+            projectId: data.projectId,
+            activityOnly: !scope.hidden && scoped.checked,
+          });
           await reload();
         },
         'primary',
       ),
       ...list.sources.map((s) =>
         row(
-          t.value('host', s.host),
+          t.value('host', s.host) + (s.activity ? ' · ' + t('activityOnly') : ''),
           s.path,
           button(
             t('disconnect'),
@@ -119,7 +143,16 @@ export async function conversations(ctx) {
     help(t('sources'), t('sourcesHint')),
   );
   const problems = list.errors.map((e) => el('p', 'danger', t.message(e.error)));
-  if (!list.items.length) return stack(...problems, el('div', 'empty stack', t('empty'), sourceActions));
+  if (!list.items.length)
+    return stack(
+      ...problems,
+      el(
+        'div',
+        'empty stack',
+        t(list.sources.some((s) => s.activity) ? 'awaitActivity' : 'empty'),
+        sourceActions,
+      ),
+    );
   const query = input(t('searchChat'), search);
   const items = stack();
   const current =
@@ -210,6 +243,7 @@ export async function conversations(ctx) {
     );
   }
   function fork(item, turn) {
+    const expectedMode = ctx.permissions.mode;
     const p = params(item, turn),
       target = input(t('worktreePath')),
       admin = input(t('consolePort'), '4337'),
@@ -223,25 +257,28 @@ export async function conversations(ctx) {
         ? button(t('forkNative'), () => native(item, true, turn), 'outline')
         : hint(t('noNativeFork')),
       button(t('forkHere'), async () => open((await call('fork', p)).id), 'primary', 'fork'),
-      group(t('forkWorktree'), [
-        hint(t('worktreeHint')),
-        target,
-        flex(field(t('consolePort'), admin), field(t('mcpPort'), mcp)),
-        button(
-          t('requestWorktree'),
-          async () => {
-            const r = await call('worktree', {
-              ...p,
-              target: target.value,
-              adminPort: Number(admin.value),
-              mcpPort: Number(mcp.value),
-            });
-            await refresh();
-            ctx.go('reviews', r.id);
-          },
-          'outline',
-        ),
-      ]),
+      expectedMode === 'sandbox'
+        ? hint(t('error.external'))
+        : group(t('forkWorktree'), [
+            hint(t('worktreeHint')),
+            target,
+            flex(field(t('consolePort'), admin), field(t('mcpPort'), mcp)),
+            button(
+              t(expectedMode === 'review' ? 'requestWorktree' : 'createWorktree'),
+              async () => {
+                const r = await call('worktree', {
+                  ...p,
+                  expectedMode,
+                  target: target.value,
+                  adminPort: Number(admin.value),
+                  mcpPort: Number(mcp.value),
+                });
+                await refresh();
+                ctx.go('reviews', r.id);
+              },
+              'outline',
+            ),
+          ]),
     );
   }
   function actions(item) {
@@ -394,7 +431,7 @@ export async function conversations(ctx) {
           : t('noTrimming'),
       ),
       pre(body),
-      flex(ctx.copy(body), button('Markdown ↓', download, 'outline')),
+      flex(ctx.copy(body), !ctx.platform.embedded && button('Markdown ↓', download, 'outline')),
       actions,
     );
   }
@@ -498,7 +535,7 @@ export async function conversations(ctx) {
         dialog(
           t('sendManually'),
           note,
-          button(t('copy'), () => navigator.clipboard.writeText(note.value), 'outline'),
+          ctx.copy(() => note.value),
         );
       }),
     );
