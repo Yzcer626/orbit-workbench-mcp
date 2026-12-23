@@ -14,25 +14,21 @@ export const defaultConfig = path.join(home, 'config.json');
 export const demoConfig = path.join(home, 'demo.json');
 // Bind saved authorizations and warm starts to this exact, validated profile.
 export const profileId = (cfg) => hash(JSON.stringify(cfg));
+export const projectState = (storage, root) => path.join(storage, 'data', hash(root).slice(0, 24));
 const port = z.number().int().min(1024).max(65535);
 const schema = z.strictObject({
   root: z.string().min(1).refine(path.isAbsolute),
   adminPort: port.default(4317),
   mcpPort: port.default(4318),
-  sandbox: z.enum(['none', 'bubblewrap']).default('none'),
   publicOrigin: z.string().default(''),
   funnel: z.boolean().optional(),
-  allowPush: z.boolean().default(false),
-  readOnly: z.boolean().default(false),
   ignore: z.array(z.string().min(1)).default([]),
   browserOrigins: z.array(z.string()).max(20).default([]),
   browser: z.enum(['auto', 'chrome', 'msedge', 'chromium']).default('auto'),
 });
-export function configure(raw, storage = home, filename = '') {
-  // Old profiles may still contain fixed recipes. They are never executable or part of the new policy.
-  const { commands, workflows, ...profile } = raw;
-  const cfg = schema.parse(profile);
-  const root = fs.realpathSync.native(cfg.root);
+// Validate a folder before asking for consent without creating its project state.
+export function projectLocation(folder, storage, filename = '') {
+  const root = fs.realpathSync.native(folder);
   ensure(
     fs.statSync(root).isDirectory() &&
       root !== path.parse(root).root &&
@@ -50,12 +46,21 @@ export function configure(raw, storage = home, filename = '') {
     'Keep native conversation data outside projects',
   );
   ensure(!filename || !inside(root, fs.realpathSync.native(filename)), 'Keep config outside the project.');
-  const state = path.join(storage, 'data', hash(root).slice(0, 24));
   ensure(
-    !['data', 'profiles'].some((name) => inside(path.join(storage, name), root)),
+    !inside(storage, root) ||
+      (path.dirname(root) === storage && /^(gemini-)?playground-[\w-]+$/.test(path.basename(root))),
     'Project cannot be in a state or profiles folder',
   );
-  fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+  const state = projectState(storage, root);
+  // The field order is part of the saved profile fingerprint.
+  return { root, state, storage, projectId: path.basename(state) };
+}
+export function configure(raw, storage = home, filename = '') {
+  // Ignore retired project permissions. The new profile shape also invalidates old grant bindings.
+  const { commands, workflows, readOnly, allowPush, sandbox, ...profile } = raw;
+  const cfg = schema.parse(profile);
+  const location = projectLocation(cfg.root, storage, filename);
+  fs.mkdirSync(location.state, { recursive: true, mode: 0o700 });
   ensure(cfg.adminPort !== cfg.mcpPort, 'Ports must differ');
   if (cfg.publicOrigin) {
     const u = new URL(cfg.publicOrigin);
@@ -77,10 +82,7 @@ export function configure(raw, storage = home, filename = '') {
   }
   return {
     ...cfg,
-    root,
-    state,
-    storage,
-    projectId: path.basename(state),
+    ...location,
     filename,
     issuer: cfg.publicOrigin || `http://127.0.0.1:${cfg.mcpPort}`,
     admin: `http://127.0.0.1:${cfg.adminPort}`,
@@ -89,7 +91,7 @@ export function configure(raw, storage = home, filename = '') {
 export function init(
   root,
   filename = defaultConfig,
-  { demo = false, readOnly = false, adminPort = 4317, mcpPort = 4318 } = {},
+  { demo = false, adminPort = 4317, mcpPort = 4318 } = {},
 ) {
   root = fs.realpathSync.native(root);
   ensure(!fs.existsSync(filename), 'Config already exists. Edit it locally or choose another --config.');
@@ -97,8 +99,6 @@ export function init(
     root,
     adminPort,
     mcpPort,
-    readOnly,
-    allowPush: false,
     publicOrigin: '',
     ignore: [],
     browser: 'auto',

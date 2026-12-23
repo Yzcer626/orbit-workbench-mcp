@@ -1,72 +1,61 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { ensure, inside } from './common.mjs';
+import path from 'node:path';
+import { ensure, inside, trimmedEnv } from './common.mjs';
 
-// Isolation is independent of approval. Never retry a sandboxed command on the host.
-const binary = '/usr/bin/bwrap';
-const system = ['/usr', '/bin', '/lib', '/lib64'];
+const windows = process.platform === 'win32';
+const launcher = fs.readFileSync(new URL('./sandbox.py', import.meta.url), 'utf8');
+const unavailable = 'Terminal sandbox is unavailable';
+
+// Bind mounts isolate paths, not other names of the same inode. Reject hard
+// links, devices, sockets and Windows junctions before granting a writable bind.
+function checkTree(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isSymbolicLink() && !windows) continue; // resolved inside the namespace
+    if (entry.isDirectory()) checkTree(file);
+    else
+      ensure(entry.isFile() && fs.lstatSync(file).nlink === 1, 'Links and special files are not supported');
+  }
+}
+
 export class TerminalSandbox {
   constructor(cfg) {
     this.cfg = cfg;
   }
-  wrap({ executable, args }) {
+  invocation(command) {
     const { root } = this.cfg;
-    const mounts = system.filter((p) => fs.existsSync(p)).flatMap((p) => ['--ro-bind', p, p]);
-    return {
-      executable: binary,
-      args: [
-        '--unshare-all',
-        '--unshare-user',
-        '--disable-userns',
-        '--die-with-parent',
-        '--new-session',
-        ...mounts,
-        '--dev',
-        '/dev',
-        '--proc',
-        '/proc',
-        '--tmpfs',
-        '/tmp',
-        '--setenv',
-        'HOME',
-        '/tmp',
-        '--setenv',
-        'TMPDIR',
-        '/tmp',
-        '--ro-bind',
-        root,
-        '/workspace',
-        '--chdir',
-        '/workspace',
-        '--',
-        executable,
-        ...args,
-      ],
-    };
+    const python = '/usr/bin/python3';
+    const args = ['-I', '-S', '-c', launcher, root, process.platform, ...command];
+    return windows
+      ? {
+          executable: path.join(process.env.SystemRoot, 'System32', 'wsl.exe'),
+          args: ['--cd', root, '--exec', python, ...args],
+        }
+      : { executable: python, args };
+  }
+  wrap({ executable, args }) {
+    checkTree(this.cfg.root);
+    return this.invocation([executable, ...args]);
   }
   probe() {
-    if (process.platform !== 'linux' || this.cfg.sandbox !== 'bubblewrap') return false;
+    if (!windows && process.platform !== 'linux') return false;
+    const { root, storage } = this.cfg;
     try {
-      const stat = fs.statSync(binary);
-      ensure(
-        stat.uid === 0 &&
-          !(stat.mode & 0o022) &&
-          !system.some((d) => inside(d, this.cfg.storage) || inside(d, this.cfg.root)),
-        'Unsafe mount',
-      );
-      const net = fs.readlinkSync('/proc/self/ns/net');
-      const probe = `const fs=require('node:fs');
-        if(process.cwd()!=='/workspace'||fs.existsSync('/etc/passwd')||fs.readlinkSync('/proc/self/ns/net')===process.argv[1])process.exit(1);
-        if(!fs.statfsSync('/tmp').type || fs.statfsSync('/tmp').type!==0x01021994)process.exit(1);
-        const mount=fs.readFileSync('/proc/self/mountinfo','utf8').split('\\n').find(l=>l.split(' ')[4]==='/workspace');
-        if(!mount?.split(' ')[5].split(',').includes('ro'))process.exit(1);`;
-      const child = `require('node:child_process').execFileSync(process.execPath,['-e',${JSON.stringify(probe)},${JSON.stringify(net)}]);`;
-      const cmd = this.wrap({ executable: process.execPath, args: ['-e', child] });
+      if (
+        fs.realpathSync.native(root) !== root ||
+        (windows && !/^[A-Za-z]:\\/.test(root)) ||
+        ['/usr', '/bin', '/lib', '/lib64'].some((d) => !windows && (inside(d, storage) || inside(d, root)))
+      )
+        return false;
+      const { executable, args } = this.invocation([]);
       return (
-        spawnSync(cmd.executable, cmd.args, {
-          env: { PATH: '/usr/bin:/bin' },
+        spawnSync(executable, args, {
+          cwd: root,
+          env: trimmedEnv(),
           stdio: 'ignore',
-          timeout: 3000,
+          windowsHide: true,
+          timeout: 15000,
         }).status === 0
       );
     } catch {

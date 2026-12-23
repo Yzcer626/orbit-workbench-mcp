@@ -4,16 +4,25 @@ import { z } from 'zod';
 import { ensure, load, save } from './common.mjs';
 import { en } from '../ui/locales/en.js';
 
-const policy = z.strictObject({ mode: z.enum(['review', 'turbo']) });
-const update = policy.extend({ scope: z.literal('global').optional(), session: z.string().optional() });
+const mode = z.enum(['review', 'sandbox', 'turbo']);
+const policy = z.strictObject({ version: z.literal(2), mode });
+const update = z.strictObject({
+  mode,
+  scope: z.literal('global').optional(),
+  expectedMode: mode.optional(),
+});
 const file = (storage) => path.join(storage, 'permissions.json');
 
-// Re-read for every request: multiple projects can share the same Orbit home.
-// A legacy string (including 'turbo') only authorized fixed, trusted recipes.
-// Never silently turn it into permission to run arbitrary shell commands.
+// A pre-v2 Turbo grant did not cover edits, Git or previously read-only
+// workspaces. Never widen a saved grant on upgrade. Re-read across services.
 export function globalMode(storage) {
-  const saved = policy.safeParse(load(file(storage), null));
-  return saved.success ? saved.data.mode : 'review';
+  try {
+    const saved = policy.safeParse(load(file(storage), null));
+    return saved.success ? saved.data.mode : 'review';
+  } catch (error) {
+    if (error instanceof SyntaxError) return 'review';
+    throw error;
+  }
 }
 
 export class Permissions {
@@ -21,26 +30,21 @@ export class Permissions {
     this.cfg = cfg;
   }
   resolve() {
-    return {
-      mode: globalMode(this.cfg.storage),
-      source: 'global',
-      reason: this.cfg.readOnly ? en['reason.readOnly'] : '',
-    };
+    return { mode: globalMode(this.cfg.storage), source: 'global' };
   }
   update(input) {
-    const { mode } = update.parse(input);
-    save(file(this.cfg.storage), { mode });
+    const { mode, expectedMode } = update.parse(input);
+    this.evaluate({ expectedMode });
+    save(file(this.cfg.storage), { version: 2, mode });
   }
-  evaluate() {
-    ensure(!this.cfg.readOnly, 'Read only');
+  evaluate({ external = false, expectedMode } = {}) {
     ensure(fs.realpathSync.native(this.cfg.root) === this.cfg.root, 'Workspace root changed');
     const { mode, source } = this.resolve();
-    const automatic = mode === 'turbo';
-    return {
-      mode,
-      source,
-      action: automatic ? 'run' : 'ask',
-      reason: automatic ? en['reason.turbo'] : en['reason.review'],
-    };
+    ensure(
+      expectedMode === undefined || mode === expectedMode,
+      'Permissions changed; request a new review',
+    );
+    ensure(!external || mode !== 'sandbox', 'Sandbox blocks operations outside the workspace');
+    return { mode, source, action: mode === 'review' ? 'ask' : 'run', reason: en[`reason.${mode}`] };
   }
 }

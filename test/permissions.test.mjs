@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fixture, port } from './fixture.mjs';
 import { Workbench } from '../src/workbench.mjs';
 import { configure } from '../src/config.mjs';
-import { save } from '../src/common.mjs';
+import { pause, save } from '../src/common.mjs';
 import { serve } from '../src/http.mjs';
 const mode = (w, mode) => w.updatePolicy({ scope: 'global', mode });
 const version = { command: 'node --version' };
@@ -60,6 +60,8 @@ test('legacy presets, project overrides, trust and automatic modes cannot author
   assert.equal(w.info().recipes, undefined);
   assert.equal(w.state().recipes, undefined);
   assert.equal(w.run(version).status, 'pending');
+  save(path.join(storage, 'permissions.json'), { mode: 'turbo' });
+  assert.equal(w.permissions.resolve().mode, 'review');
   save(path.join(storage, 'permissions.json'), 'auto');
   assert.equal(w.run(version).status, 'pending');
   for (const scope of ['project', 'session', 'trust', 'rules']) {
@@ -120,50 +122,101 @@ test('file decision never approves verify; denial, expiry and rejection of the e
   }
   assert.equal(w.jobs.list().length, 0);
 });
-test('edit always needs review; verification follows the global mode at application time', async (t) => {
-  const { w } = await fixture(t);
+test('approval is not widened on a mode change; automatic edits, verification and restores share one policy', async (t) => {
+  const { w, ws } = await fixture(t);
   const propose = (path) =>
     w.propose({
       title: path,
-      operations: [{ kind: 'create', path, text: 'text' }],
+      operations: [{ kind: 'create', path, text: 'ok' }],
       verifyCommand: version.command,
     });
-  const first = propose('before');
+  const pending = propose('pending');
   mode(w, 'turbo');
-  const applied = await w.decide(first.id, true);
-  assert.equal(applied.verificationReviewId, undefined);
-  assert.equal((await w.jobs.logs(applied.jobId, 5)).status, 'passed');
-  assert.equal((await w.review(first.id)).result.verification, 'passed');
-  const second = propose('after');
-  assert.equal(second.status, 'pending');
-  mode(w, 'review');
-  const next = await w.decide(second.id, true);
-  assert.equal(next.verification, 'pending');
-  assert.equal((await w.review(next.verificationReviewId)).status, 'pending');
+  assert.equal((await w.review(pending.id)).status, 'pending');
+  await w.decide(pending.id, false);
+  assert.equal(ws.bytes('pending', true), null);
+  const done = propose('now');
+  assert.equal(done.status, 'done');
+  assert.equal(ws.read('now').text, 'ok');
+  assert.equal((await w.jobs.logs(done.result.jobId, 5)).status, 'passed');
+  assert.equal(w.propose({ title: 'undo', checkpoint: done.result.checkpoint }).status, 'done');
+  assert.equal(ws.bytes('now', true), null);
+  assert.ok(!w.activity.some((a) => a.event === 'approved'));
 });
 
-test('isolation never bypasses approval and cannot silently fall back to host execution', async (t) => {
-  const { cfg } = await fixture(t, { sandbox: 'bubblewrap' });
-  let available = true;
+test('sandbox always confines commands, forbids external operations, and never falls back to the host', async (t) => {
+  const { cfg } = await fixture(t, {
+    sandbox: 'none',
+    readOnly: true,
+    allowPush: true,
+    browserOrigins: ['http://127.0.0.1:4320'],
+  });
   const w = new Workbench(cfg, {
-    probe: () => available,
+    probe: () => false,
     wrap: () => {
-      throw Error('No fake process');
+      throw Error('unreachable');
     },
   });
   t.after(() => w.close());
-  const pending = w.run(version);
-  assert.equal(pending.status, 'pending');
-  available = false;
-  assert.equal((await w.decide(pending.id, true)).status, 'failed');
-  mode(w, 'turbo');
+  mode(w, 'sandbox');
+  assert.equal(w.info().shell, '/bin/sh');
   assert.throws(() => w.run(version), /sandbox is unavailable/);
+  assert.throws(() => w.browser({ url: 'http://127.0.0.1:4320' }), /outside the workspace/);
+  await assert.rejects(w.git({ action: 'push' }), /outside the workspace/);
+  await assert.rejects(w.conversation('worktree', {}), /outside the workspace/);
+  const edit = w.propose({
+    title: 'inside',
+    operations: [{ kind: 'create', path: 'new', text: 'ok' }],
+    verifyCommand: version.command,
+  });
+  assert.equal(edit.status, 'done');
+  assert.equal(w.ws.read('new').text, 'ok');
+  assert.match(edit.result.verificationError, /sandbox is unavailable/);
   assert.equal(w.jobs.list().length, 0);
+  assert.equal(w.propose({ title: 'undo', checkpoint: edit.result.checkpoint }).status, 'done');
+  assert.equal(w.ws.bytes('new', true), null);
 });
+
+test(
+  'live Linux / WSL sandbox writes the workspace but not its parent, with no network or host mounts',
+  { skip: process.env.ORBIT_SANDBOX_TEST !== '1' },
+  async (t) => {
+    const { w, root, folder } = await fixture(t);
+    mode(w, 'sandbox');
+    const outside = path.join(folder, 'outside');
+    fs.writeFileSync(outside, 'original');
+    const target =
+      process.platform === 'win32'
+        ? '/mnt/' + outside[0].toLowerCase() + outside.slice(2).replaceAll('\\', '/')
+        : outside;
+    const command = `pwd && printf '%s' "hello sandbox" > local.txt && ! test -e /etc/passwd && ! test -e '${target}' && ! (echo changed > '${target}') && test ! -e /sys/class/net/eth0`;
+    const job = w.run({ command }).result.jobId;
+    const result = await w.jobs.logs(job, 15);
+    assert.equal(result.status, 'passed', result.log);
+    assert.ok(result.decision.sandboxed);
+    assert.match(result.log, /\/workspace/);
+    assert.equal(w.ws.read('local.txt').text, 'hello sandbox');
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'original');
+    const git = w.run({
+      command: 'git init -b main && git config user.name Orbit && git config user.email test@example.org',
+    });
+    const init = await w.jobs.logs(git.result.jobId, 10);
+    assert.equal(init.status, 'passed', init.log);
+    const commit = await w.git({ action: 'commit', paths: ['local.txt'], message: 'Workspace commit' });
+    assert.equal(commit.status, 'done', commit.error);
+    const timer = w.run({ command: 'sleep 2 && touch should-not-exist', timeoutSec: 1 });
+    const stopped = await w.jobs.logs(timer.result.jobId, 6);
+    assert.equal(stopped.status, 'timeout', stopped.log);
+    await pause(1400);
+    assert.equal(fs.existsSync(path.join(root, 'should-not-exist')), false);
+    fs.linkSync(outside, path.join(root, 'alias'));
+    assert.throws(() => w.run({ command: 'echo changed > alias' }), /Links and special/);
+  },
+);
 
 test('a switch back to review during launch prevents an automatic spawn', async (t) => {
   const { w, cfg } = await fixture(t, { sandbox: 'bubblewrap' });
-  mode(w, 'turbo');
+  mode(w, 'sandbox');
   const other = new Workbench(cfg, {
     probe: () => {
       mode(w, 'review');
@@ -176,11 +229,12 @@ test('a switch back to review during launch prevents an automatic spawn', async 
   assert.equal(other.jobs.list().length, 0);
 });
 
-test('read only never executes, even in turbo; duplicate services rejected even with different ports', async (t) => {
+test('readOnly is retired; duplicate services rejected even with different ports', async (t) => {
   const { w, cfg } = await fixture(t, { readOnly: true });
-  assert.throws(() => w.run(version), /Read only/);
+  assert.equal(cfg.readOnly, undefined);
+  assert.equal(w.run(version).status, 'pending');
   mode(w, 'turbo');
-  assert.throws(() => w.run(version), /Read only/);
+  assert.equal((await w.jobs.logs(w.run(version).result.jobId, 5)).status, 'passed');
   const svc = await serve(w);
   t.after(() => svc.close());
   const other = new Workbench({ ...cfg, adminPort: await port(), mcpPort: await port() });
@@ -196,12 +250,11 @@ test('branch switches preserve global mode, cancel pending requests and handoffs
   const session = 'bound';
   w.openSession(session, 'demo');
   w.bind(session, first.id);
-  mode(w, 'turbo');
-  assert.equal(w.permissions.resolve().mode, 'turbo');
   const review = w.propose(
     { title: 'write', operations: [{ kind: 'create', path: 'out', text: 'data' }] },
     session,
   );
+  mode(w, 'turbo');
   w.history.preview({ ...first, turn: 1, session });
   const pending = w.history.read(session);
   w.bind(session, fork.id);

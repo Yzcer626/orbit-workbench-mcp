@@ -16,7 +16,6 @@ export async function baseline(ws) {
 }
 export async function planWorktree(w, params) {
   const { cfg } = w;
-  ensure(!cfg.readOnly, 'Read only');
   const base = await baseline(w.ws);
   ensure(base.head, 'Git worktree requires a repository with a commit');
   const { target, adminPort, mcpPort } = params;
@@ -69,15 +68,14 @@ export async function planWorktree(w, params) {
       root: target,
       adminPort,
       mcpPort,
-      readOnly: true,
-      allowPush: false,
       ignore: cfg.ignore,
     },
   };
 }
-export async function createWorktree(w, plan, params) {
+export async function createWorktree(w, plan, params, expectedMode) {
   const next = await planWorktree(w, params);
   ensure(JSON.stringify(next.base) === JSON.stringify(plan.base), 'Git state changed; preview again');
+  w.permissions.evaluate({ external: true, expectedMode });
   await git(w.ws, ['worktree', 'add', '-b', plan.gitBranch, '--', plan.target, plan.base.head]);
   const cfg = configure(plan.config, w.cfg.storage);
   ensure(cfg.root === plan.target, 'Worktree path changed');
@@ -93,6 +91,5 @@ export async function createWorktree(w, plan, params) {
     adminPort: cfg.adminPort,
     mcpPort: cfg.mcpPort,
     branch: plan.branch,
-    readOnly: true,
   };
 }

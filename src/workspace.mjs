@@ -6,11 +6,13 @@ import { createTwoFilesPatch } from 'diff';
 import { atomic, clip, ensure, hash, inside, load, now, save, uid } from './common.mjs';
 
 const deny =
-  /^(?:transcript\.jsonl|\.system_generated|\.gemini|\.git|\.hg|\.svn|\.ssh|\.gnupg|\.aws|\.azure|\.docker|\.kube|\.config|\.npmrc|\.netrc|_netrc|\.pypirc|\.yarnrc.*|\.env.*|\.gitconfig|\.git-credentials|\.orbit.*|node_modules|vendor|\.venv|venv|__pycache__|\.next|dist|build|coverage|\.cache|target|\.idea|\.vscode|\.vs|\.DS_Store|Thumbs\.db|id_(?:rsa|ed25519|ecdsa|dsa).*|.*\.(?:pem|key|pfx|p12|jks|keystore|kdbx|der|crt|sqlite3?|db)|.*(?:secret|credential|private[-_]?key|service[-_]?account|access[-_]?token).*|auth\.json|config\.local\..*|.*\.local\..*)$/i;
+  /^(?:transcript\.jsonl|\.system_generated|\.gemini|\.git|\.hg|\.svn|\.ssh|\.gnupg|\.aws|\.azure|\.docker|\.kube|\.config|\.npmrc|\.netrc|_netrc|\.pypirc|\.yarnrc.*|\.env.*|\.gitconfig|\.git-credentials|\.orbit.*|id_(?:rsa|ed25519|ecdsa|dsa).*|.*\.(?:pem|key|pfx|p12|jks|keystore|kdbx|der|crt|sqlite3?|db)|.*(?:secret|credential|private[-_]?key|service[-_]?account|access[-_]?token).*|auth\.json|config\.local\..*|.*\.local\..*)$/i;
 const invalid =
   /[<>:"|?*~\\\x00-\x1f\x7f\u202A-\u202E\u2066-\u2069]|[. ]$|^(?:aux|con|nul|prn|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i;
-const protectedWrite =
-  /(?:^|\/)(?:\.gitignore|\.gitattributes|\.gitmodules|\.github|\.husky|\.agents?|\.claude|\.codex|AGENTS\.md|SKILL\.md)(?:\/|$)/i;
+// Ignore lists control discovery, not whether an explicitly named project
+// file can be read, changed or restored under the global policy.
+const generated =
+  /^(?:node_modules|vendor|\.venv|venv|__pycache__|\.next|dist|build|coverage|\.cache|target|\.idea|\.vscode|\.vs|\.DS_Store|Thumbs\.db)$/i;
 const MAX = 2 * 1024 * 1024;
 const stamp = (b) => (b === null ? null : hash(b));
 const encoded = (b) => (b === null ? null : b.toString('base64'));
@@ -55,7 +57,7 @@ export class Workspace {
     return this.rules.get(dir).rules;
   }
   // Validate every ancestor, even for an as-yet nonexistent target.
-  resolve(rel, write = false) {
+  resolve(rel, write = false, discover = false) {
     ensure(typeof rel === 'string' && rel.length > 0 && rel.length < 500, 'Use a project-relative path');
     ensure(fs.realpathSync.native(this.root) === this.root, 'Workspace root changed');
     if (rel === '.' && !write) return this.root;
@@ -65,11 +67,11 @@ export class Workspace {
         parts.every((p) => p && p !== '.' && p !== '..' && !invalid.test(p) && !deny.test(p)),
       'Restricted or invalid path. Use / separators.',
     );
-    ensure(!write || !protectedWrite.test(rel), 'Policy and automation files are locally managed');
+    if (discover) ensure(!parts.some((p) => generated.test(p)), 'Ignored path');
     let current = this.root;
     const filters = [];
     for (let i = 0; i < parts.length; i++) {
-      const policy = this.policy(current);
+      const policy = discover && this.policy(current);
       if (policy) filters.push([policy, i]);
       current = path.join(current, parts[i]);
       const info = fileInfo(current);
@@ -82,6 +84,7 @@ export class Workspace {
         ensure(i === parts.length - 1 || info.isDirectory(), 'Expected a directory');
         if (info.isDirectory()) ensure(!fileInfo(path.join(current, '.git')), 'Nested repository excluded');
       }
+      if (!discover) continue;
       const tail = info?.isDirectory() || i < parts.length - 1 ? '/' : '';
       ensure(!this.filters.ignores(parts.slice(0, i + 1).join('/') + tail), 'Ignored path');
       for (const [rule, start] of filters)
@@ -115,7 +118,7 @@ export class Workspace {
   *walk(start = '.', depth = 40, dirs = false) {
     let scanned = 0;
     const visit = function* (ws, dir, remaining) {
-      const abs = ws.resolve(dir);
+      const abs = ws.resolve(dir, false, true);
       ensure(fs.statSync(abs).isDirectory(), 'Not a directory');
       for (const entry of fs
         .readdirSync(abs, { withFileTypes: true })
@@ -123,7 +126,7 @@ export class Workspace {
         if (++scanned > 12000) throw new Error('Too many entries. Choose a smaller subdirectory.');
         const rel = (dir === '.' ? '' : dir + '/') + entry.name;
         try {
-          ws.resolve(rel);
+          ws.resolve(rel, false, true);
         } catch {
           continue;
         }
@@ -267,7 +270,6 @@ export class Workspace {
     }
   }
   apply(plan, title, { restoreId, importPath } = {}) {
-    ensure(!this.cfg.readOnly, 'Read only');
     const id = uid();
     const file = path.join(this.checkpoints, id + '.json');
     const files = plan.changes.map((c) => {

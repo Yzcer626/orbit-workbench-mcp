@@ -39,7 +39,7 @@ test('shell jobs validate input and support output, nonzero exit, timeout and st
   const stop = await approve(wait);
   assert.equal((await w.jobs.stop(stop)).status, 'stopped');
 });
-test('selected Git commit, branch, fast forward and default push policy', async (t) => {
+test('selected Git commit, branch, fast forward and push approval and sandbox boundary', async (t) => {
   const { root, ws, w, write } = await fixture(t);
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
   git('init', '-b', 'main');
@@ -62,7 +62,14 @@ test('selected Git commit, branch, fast forward and default push policy', async 
   await apply({ action: 'switch', branch: 'main' });
   await apply({ action: 'merge_ff', branch: 'feature' });
   assert.equal(ws.read('hello.txt').text, 'second\n');
-  await assert.rejects(w.git({ action: 'push' }), /disabled/);
+  const push = await w.git({ action: 'push' });
+  assert.equal(push.status, 'pending');
+  await w.decide(push.id, false);
+  w.updatePolicy({ mode: 'sandbox' });
+  await assert.rejects(w.git({ action: 'push' }), /outside the workspace/);
+  w.updatePolicy({ mode: 'turbo' });
+  assert.equal((await w.git({ action: 'create', branch: 'automatic' })).status, 'done');
+  assert.equal(git('branch', '--show-current').trim(), 'automatic');
 });
 test(
   'browser QA: real click, assertion, network, console, screenshot',

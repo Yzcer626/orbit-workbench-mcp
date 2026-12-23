@@ -268,7 +268,7 @@ test('public OAuth refresh rotates and a spent token cannot survive a restart or
 test('restart cache fails closed on profile, authority, permission changes or invalid data', async (t) => {
   const { cfg, raw, storage } = await fixture(t, remote);
   for (const delta of [
-    { readOnly: false },
+    { browser: 'msedge' },
     { publicOrigin: 'https://different.example.org' },
     { ignore: ['more/'] },
     null,
@@ -411,4 +411,18 @@ test('confidential refresh has a rolling idle limit and cannot extend past the D
   assert.equal((await active.refresh(active.refresh_token)).status, 400);
   assert.equal((await service.admin()).connection.authorized, 0);
   assert.equal(fs.existsSync(file(cfg)), false);
+});
+
+test('upgrading an old read-only grant requires reauthorization instead of widening access', async (t) => {
+  const { cfg, storage, raw } = await fixture(t, { readOnly: true });
+  const service = await run(t, cfg, true);
+  const local = service.auth.localToken();
+  await service.close();
+  const saved = JSON.parse(fs.readFileSync(file(cfg), 'utf8'));
+  saved.binding = hash(JSON.stringify({ ...cfg, readOnly: true, allowPush: false, sandbox: 'none' }));
+  fs.writeFileSync(file(cfg), JSON.stringify(saved));
+  const next = configure(raw, storage);
+  const restarted = await run(t, next);
+  assert.equal((await restarted.admin()).connection.state, 'changed');
+  await unauthorized(next, local.value);
 });

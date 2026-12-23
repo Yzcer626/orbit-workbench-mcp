@@ -1,6 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
+import { Permissions } from './permissions.mjs';
 import { TerminalSandbox } from './sandbox.mjs';
 import { translator } from '../ui/i18n.js';
 import { promisify } from 'node:util';
@@ -63,17 +64,16 @@ export class Jobs {
     this.sandbox = sandbox;
     this.jobs = new Map();
   }
-  start({ command, timeoutSec }, { session, branch, approval, parent }) {
-    ensure(!this.cfg.readOnly, 'Read only');
+  start({ command, timeoutSec }, { session, branch, decision, parent }) {
     ensure(this.list().filter((j) => j.status === 'running').length < 4, 'At most four jobs can run');
-    let invocation = shellInvocation(command);
-    const sandboxed = this.cfg.sandbox === 'bubblewrap';
+    const sandboxed = decision.mode === 'sandbox';
+    let invocation;
     if (sandboxed) {
       ensure(this.sandbox.probe(), 'Terminal sandbox is unavailable');
-      invocation = this.sandbox.wrap(invocation);
-    }
-    // Recheck the global policy after any wait, immediately before spawning the reviewed line.
-    const decision = this.gate.authorize(session, approval);
+      invocation = this.sandbox.wrap({ executable: '/bin/sh', args: ['-c', command] });
+    } else invocation = shellInvocation(command);
+    // Do not run an already prepared invocation under a different policy.
+    this.gate.authorize(session, decision.mode);
     const job = {
       id: uid(),
       name: commandName(command),
@@ -106,7 +106,7 @@ export class Jobs {
       const { mode, source, reason } = job.decision;
       append(mode + ' · ' + source + ' · ' + reason + '\n', { decision: job.decision });
       const child = spawn(executable, args, {
-        windowsVerbatimArguments: windows,
+        windowsVerbatimArguments: windows && !job.decision.sandboxed,
         cwd: this.cfg.root,
         env: trimmedEnv(),
         shell: false,
@@ -218,21 +218,30 @@ export async function git(ws, args, allowFailure = false) {
     maxBuffer: 1024 * 1024,
     encoding: 'utf8',
   };
+  const policy = new Permissions(ws.cfg);
+  const { mode } = policy.evaluate({
+    expectedMode: ws.expectedMode,
+    external: ['push', 'worktree'].includes(args[0]),
+  });
+  const argv = [
+    '--no-pager',
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.quotepath=false',
+    '-c',
+    'color.ui=false',
+    ...args,
+  ];
+  let invocation = { executable: 'git', args: argv };
+  if (mode === 'sandbox') {
+    const isolation = new TerminalSandbox(ws.cfg);
+    ensure(isolation.probe(), 'Terminal sandbox is unavailable');
+    invocation = isolation.wrap({ executable: '/usr/bin/git', args: argv });
+  }
+  policy.evaluate({ expectedMode: mode });
   try {
-    const { stdout } = await run(
-      'git',
-      [
-        '--no-pager',
-        '-c',
-        'core.fsmonitor=false',
-        '-c',
-        'core.quotepath=false',
-        '-c',
-        'color.ui=false',
-        ...args,
-      ],
-      options,
-    );
+    const { stdout } = await run(invocation.executable, invocation.args, options);
     return stdout;
   } catch (e) {
     if (allowFailure) return null;
@@ -241,10 +250,15 @@ export async function git(ws, args, allowFailure = false) {
 }
 async function repo(ws) {
   const root = (await git(ws, ['rev-parse', '--show-toplevel'])).trim();
-  ensure(fs.realpathSync.native(root) === ws.root, 'Git tools require the repository root as the project');
+  ensure(
+    ws.expectedMode === 'sandbox' ? root === '/workspace' : fs.realpathSync.native(root) === ws.root,
+    'Git tools require the repository root as the project',
+  );
 }
 const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames'];
 export async function inspectGit(ws, { action, paths = [], limit = 20, staged = false }) {
+  if (!ws.expectedMode)
+    ws = Object.assign(Object.create(ws), { expectedMode: new Permissions(ws.cfg).resolve().mode });
   await repo(ws);
   for (const rel of paths) {
     ensure(rel !== '.', 'Select explicit files');
@@ -305,7 +319,6 @@ export async function planGit(ws, { action, branch, message, paths = [] }) {
   }
   ensure(!(await git(ws, ['status', '--porcelain'])).trim(), 'A clean working tree is required');
   if (action === 'push') {
-    ensure(ws.cfg.allowPush, 'Push disabled in local config');
     return { ...plan, remote: 'origin', ref: `refs/heads/${current}` };
   }
   ensure(branch && /^[A-Za-z0-9][\w.\/-]{0,100}$/.test(branch), 'Provide a valid branch');
@@ -316,7 +329,6 @@ export async function planGit(ws, { action, branch, message, paths = [] }) {
   return { ...plan, branch, target };
 }
 export async function applyGit(ws, params, plan) {
-  ensure(!ws.cfg.readOnly, 'Read only');
   ensure(
     JSON.stringify(await planGit(ws, params)) === JSON.stringify(plan),
     'Git state changed; request a new review',

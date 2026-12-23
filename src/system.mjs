@@ -32,7 +32,7 @@ export async function prepareProfile(root) {
       root = fs.mkdtempSync(path.join(home, 'gemini-playground-'));
       fs.cpSync(path.join(base, 'demo'), root, { recursive: true });
     }
-    return init(root, file, { demo, readOnly: true, adminPort, mcpPort: adminPort + 1 });
+    return init(root, file, { demo, adminPort, mcpPort: adminPort + 1 });
   } finally {
     lock.close();
   }
@@ -88,7 +88,11 @@ export async function diagnostics(cfg) {
     antigravity: installed(),
     commandMode: globalMode(cfg.storage),
     sandbox:
-      cfg.sandbox === 'none' ? 'None' : new TerminalSandbox(cfg).probe() ? 'Verified' : 'Unavailable',
+      globalMode(cfg.storage) !== 'sandbox'
+        ? 'None'
+        : new TerminalSandbox(cfg).probe()
+          ? 'Verified'
+          : 'Unavailable',
     metadata,
     dependencies: Object.fromEntries(
       Object.keys(load(path.join(base, 'package.json')).dependencies).map((d) => [
@@ -113,13 +117,12 @@ export async function setup(target) {
     const raw = load(file);
     ensure(!root || root === raw.root, 'Project mismatch');
     console.log(`Orbit · ${raw.root}\n${file}`);
-    if (process.platform === 'linux')
-      raw.sandbox = await ask(t('sandbox') + ' · none / bubblewrap', raw.sandbox || 'none');
+    delete raw.sandbox;
     delete raw.commands;
     delete raw.workflows;
     console.log(t('preset.global') + ': ' + t.value('mode', globalMode(home)));
-    raw.readOnly = (await ask(t('cli.write'), 'no')) !== 'YES';
-    raw.allowPush = false;
+    delete raw.readOnly;
+    delete raw.allowPush;
     const origin = await ask(t('cli.origin'), raw.publicOrigin || (raw.funnel === false ? '-' : 'auto'));
     if (origin === '-') {
       raw.publicOrigin = '';

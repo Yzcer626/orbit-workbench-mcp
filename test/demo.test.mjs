@@ -48,9 +48,11 @@ test(
       return (await call('review_status', { id })).result;
     }
     assert.equal((await call('project_info')).projectId, w.cfg.projectId);
-    assert.ok((await call('list_files')).files.includes('index.html'));
+    assert.ok((await decide((await call('list_files')).id)).files.includes('index.html'));
     const originals = await Promise.all(
-      ['counter.mjs', 'index.html', 'counter.test.mjs'].map((path) => call('read_file', { path })),
+      ['counter.mjs', 'index.html', 'counter.test.mjs'].map(async (path) =>
+        decide((await call('read_file', { path })).id),
+      ),
     );
     const operations = originals.map(({ path, sha256, text }) => ({
       path,
@@ -122,7 +124,7 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
     await page.keyboard.press('Enter');
     const menu = page.getByRole('menu');
     await menu.waitFor();
-    assert.equal(await page.getByRole('menuitemradio').count(), 2);
+    assert.equal(await page.getByRole('menuitemradio').count(), 3);
     assert.match(await menu.textContent(), /全局权限预设/);
     assert.match(await page.locator('[aria-checked=true]').textContent(), /极速模式/);
     if (process.env.ORBIT_VISUAL_TEST === '1') {
@@ -145,7 +147,7 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
     await trigger.click();
     await menu.getByRole('menuitemradio', { name: /极速/ }).click();
     await page.locator('dialog').waitFor();
-    await page.locator('dialog small').filter({ hasText: '所有可写项目' }).waitFor();
+    await page.locator('dialog small').filter({ hasText: '所有工作区' }).waitFor();
     await page.keyboard.press('Escape');
     assert.equal(w.permissions.resolve().mode, 'review');
     await page.locator('[data-tab=chat]').click();
@@ -271,7 +273,11 @@ test(
     await page.locator('[data-tab=settings]').click();
     await page.locator('#permission-settings summary').click();
     const preset = page.getByLabel('全局权限预设', { exact: true });
-    assert.deepEqual(await preset.locator('option').allTextContents(), ['审批模式', '极速模式']);
+    assert.deepEqual(await preset.locator('option').allTextContents(), [
+      '极速模式',
+      '沙盒模式',
+      '审批模式',
+    ]);
     await preset.selectOption('turbo');
     await button('应用').click();
     await button('开启极速模式').click();

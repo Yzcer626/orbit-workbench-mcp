@@ -11,16 +11,13 @@ test('workspace boundaries, excluded files, ignored subtrees and hard links', as
   const { ws, write, root, storage, raw } = await fixture(t, { ignore: ['privacy/'] });
   write('.gitignore', 'generated/\n');
   write('src/.gitignore', 'local.ts\n');
-  for (const key of [
-    '.env.production',
-    'generated/file',
-    'src/local.ts',
-    'privacy/stuff',
-    'api.key',
-    '.ssh/id_rsa',
-  ]) {
+  for (const key of ['.env.production', 'api.key', '.ssh/id_rsa']) {
     write(key, 'hidden');
     assert.throws(() => ws.bytes(key));
+  }
+  for (const key of ['generated/file', 'src/local.ts', 'privacy/stuff']) {
+    write(key, 'hidden');
+    assert.equal(ws.read(key).text, 'hidden');
   }
   write('code.ts', 'export const age = 33;');
   write('src/main.ts', '// Age 32');
@@ -158,4 +155,23 @@ test('multi-line replacement preserves CRLF from a normalized context', async (t
   });
   await w.decide(r.id, true);
   assert.equal(ws.bytes(file.path).toString(), 'one\r\ntwo\r\nthird');
+});
+
+test('explicit edits of ignored outputs and project settings follow only the global policy', async (t) => {
+  const { w, ws, write } = await fixture(t, { readOnly: true, ignore: ['build/'] });
+  write('.gitignore', 'generated/\n');
+  const create = (path) => w.propose({ title: path, operations: [{ kind: 'create', path, text: 'test' }] });
+  const first = create('generated/a.txt');
+  assert.equal(first.status, 'pending');
+  assert.equal((await w.decide(first.id, true)).status, 'done');
+  for (const [mode, path] of [
+    ['sandbox', 'build/index.js'],
+    ['turbo', '.vscode/settings.json'],
+  ]) {
+    w.updatePolicy({ mode });
+    assert.equal(create(path).status, 'done');
+    assert.equal(ws.read(path).text, 'test');
+  }
+  assert.deepEqual([...ws.walk()], ['.gitignore']);
+  assert.throws(() => create('../outside'));
 });

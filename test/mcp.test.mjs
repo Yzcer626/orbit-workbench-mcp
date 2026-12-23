@@ -56,8 +56,13 @@ test('Streamable HTTP client → review → local approval → file → restore,
     assert.ok(!result.isError, result.content[0].text);
     return JSON.parse(result.content[0].text);
   };
-  assert.equal((await call('project_info')).readOnly, false);
-  const file = await call('read_file', { path: 'hello.txt' });
+  assert.equal((await call('project_info')).readOnly, undefined);
+  const read = await call('read_file', { path: 'hello.txt' });
+  assert.equal(read.status, 'pending');
+  assert.ok(!JSON.stringify(read).includes('world'));
+  assert.equal((await admin(`reviews/${read.id}/approve`, 'POST')).status, 200);
+  const file = (await call('review_status', { id: read.id })).result;
+  assert.equal(file.text, 'world');
   const review = await call('propose_changes', {
     title: '测试 / edit',
     operations: [{ kind: 'write', path: file.path, sha256: file.sha256, text: 'Orbit' }],
@@ -344,7 +349,7 @@ test('remote origin metadata advertises HTTPS and never issues a local bearer fr
   assert.equal(new URL(endpoint).origin, cfg.issuer);
   assert.equal((await admin('auth/local', 'POST')).status, 400);
 });
-test('stdio SDK transport with external read-only profile', async (t) => {
+test('stdio: retired read-only profile exposes write tools but requires approval even for reads', async (t) => {
   const { raw, folder, write, storage } = await fixture(t, { readOnly: true });
   const file = path.join(folder, 'profile.json');
   fs.writeFileSync(file, JSON.stringify(raw));
@@ -358,10 +363,9 @@ test('stdio SDK transport with external read-only profile', async (t) => {
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    assert.ok(!tools.some((t) => t.name === 'job_start'));
-    assert.ok(tools.every((t) => t.annotations.readOnlyHint));
+    assert.ok(tools.some((t) => t.name === 'job_start' && !t.annotations.readOnlyHint));
     const result = await client.callTool({ name: 'read_file', arguments: { path: 'note.md' } });
-    assert.equal(JSON.parse(result.content[0].text).text, 'hello');
+    assert.equal(JSON.parse(result.content[0].text).status, 'pending');
   } finally {
     await client.close();
   }
