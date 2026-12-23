@@ -82,7 +82,7 @@ export function installed() {
     fs.existsSync(path.join(process.env.LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe'))
   );
 }
-async function openBrowser(url) {
+export async function openBrowser(url) {
   const env = trimmedEnv();
   let executable,
     args = [url];

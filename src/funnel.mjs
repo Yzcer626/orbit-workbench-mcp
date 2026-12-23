@@ -1,73 +1,183 @@
-import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile, fork } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { configure } from './config.mjs';
-import { ensure, load, save, trimmedEnv } from './common.mjs';
+import { configure, profileId } from './config.mjs';
+import { ensure, load, pause, save, trimmedEnv } from './common.mjs';
+import { en } from '../ui/locales/en.js';
 
-const cli = process.platform === 'win32' ? 'tailscale.exe' : 'tailscale';
 const options = () => ({ windowsHide: true, env: trimmedEnv() });
-
-// Resolve the issuer before constructing the OAuth provider. Only --funnel
-// opts a profile in; an ordinary publicOrigin can still use any other proxy.
-export async function funnelProfile(cfg, requested, run = promisify(execFile)) {
-  if (!requested && !cfg.funnel) return cfg;
-  let status;
-  try {
-    const { stdout } = await run(cli, ['status', '--json', '--peers=false'], {
-      ...options(),
-      timeout: 10000,
-    });
-    status = JSON.parse(stdout);
-  } catch {
-    throw new Error('Tailscale CLI unavailable. Install Tailscale and sign in before using --funnel.');
-  }
-  const name = status?.Self?.DNSName?.replace(/\.$/, '').toLowerCase();
-  ensure(
-    status?.BackendState === 'Running' && /^[a-z0-9.-]+\.ts\.net$/.test(name),
-    'Sign in to Tailscale and enable MagicDNS.',
-  );
-  const publicOrigin = `https://${name}`;
-  if (cfg.funnel && cfg.publicOrigin === publicOrigin) return cfg;
-  ensure(
-    requested || publicOrigin === cfg.publicOrigin,
-    'Tailscale hostname changed. Run with --funnel to update this project.',
-  );
-  return configure({ ...load(cfg.filename), publicOrigin, funnel: true }, cfg.storage, cfg.filename);
+function executable() {
+  if (process.platform !== 'win32') return 'tailscale';
+  // The parent process's PATH has not changed immediately after installation.
+  const file = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe');
+  return fs.existsSync(file) ? file : 'tailscale.exe';
 }
 
-// Use a foreground proxy for this process only. Never reset global Serve/Funnel
-// settings or forward a port before Orbit has successfully bound it.
-export async function startFunnel(cfg, signal, launch = spawn) {
-  const child = launch(cli, ['funnel', '--https=443', `http://127.0.0.1:${cfg.mcpPort}`], {
+function foreground(cli, args) {
+  return fork(new URL('./funnel-process.mjs', import.meta.url), [cli, ...args], {
     ...options(),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    execArgv: [],
+    silent: true,
   });
-  const stop = () => child.kill();
-  signal.addEventListener('abort', stop, { once: true });
-  process.once('exit', stop);
-  // The CLI may first ask for account approval. Do not remember a public
-  // profile just because the process spawned: wait for its HTTPS announcement.
-  await new Promise((resolve, reject) => {
-    let ready = false;
-    child.once('error', reject);
-    child.once('close', () => {
-      process.off('exit', stop);
-      signal.removeEventListener('abort', stop);
-      if (!ready) reject(new Error('Tailscale Funnel did not start.'));
-      else if (!signal.aborted) console.error('Orbit: Tailscale Funnel stopped.');
-    });
-    for (const input of [child.stdout, child.stderr]) {
-      createInterface({ input }).on('line', (line) => {
-        if (input === child.stdout) console.log(line);
-        else console.error(line);
-        if (line.includes(cfg.publicOrigin)) {
-          ready = true;
-          resolve();
+}
+
+// Both `up` and `funnel` can ask for approval before completing. Only open
+// Tailscale's own sign-in/approval links, never the advertised server URL.
+async function command(args, { launch, browser, timeout, warn }, origin) {
+  const child = launch(executable(), args);
+  const failure = origin ? en['error.funnelStopped'] : en['error.tailscaleDns'];
+  // With an explicitly disconnected fork, Node on Windows can emit exit
+  // without close. The worker exits only after its CLI child has closed.
+  const closed = new Promise((resolve) => {
+    child.once('exit', resolve);
+    child.once('error', () => resolve(null));
+  });
+  let stopping = false,
+    ready = false;
+  const session = {
+    async close() {
+      stopping = true;
+      if (child.connected) child.disconnect();
+      await closed;
+    },
+  };
+  let timer;
+  try {
+    await new Promise((resolve, reject) => {
+      const fail = () => reject(new Error(failure));
+      timer = setTimeout(fail, timeout);
+      closed.then((code) => {
+        if (!origin && code === 0) return resolve();
+        if (ready && !stopping) {
+          session.error = failure;
+          warn(failure);
         }
+        fail();
       });
+      for (const input of [child.stdout, child.stderr]) {
+        createInterface({ input }).on('line', (text) => {
+          const line = text.trim();
+          if (/^https:\/\/(login|console)\.tailscale\.com\/\S+$/.test(line)) {
+            if (browser) Promise.resolve(browser(line)).catch(() => console.warn(line));
+            else console.warn(line);
+          } else if (origin && input === child.stdout && (line === origin || line === origin + '/')) {
+            ready = true;
+            resolve();
+          } else if (input === child.stderr && line) console.warn(line);
+        });
+      }
+    });
+    return session;
+  } catch (error) {
+    await session.close();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function status(run, args) {
+  const { stdout } = await run(executable(), args, { ...options(), timeout: 10000 });
+  return JSON.parse(stdout);
+}
+
+async function initialStatus({ run, browser, notify }) {
+  const args = ['status', '--json', '--peers=false'];
+  try {
+    return await status(run, args);
+  } catch (error) {
+    if (error.code !== 'ENOENT' || !browser || process.platform !== 'win32') throw error;
+  }
+  notify('cli.tailscaleInstall');
+  await run(
+    'winget.exe',
+    ['install', '--id', 'Tailscale.Tailscale', '--exact', '--source', 'winget', '--interactive'],
+    { ...options(), timeout: 300000 },
+  );
+  // Windows may still be starting the system service when WinGet returns.
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    try {
+      return await status(run, args);
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await pause(500);
     }
+  }
+}
+
+async function hostname(settings) {
+  let state = await initialStatus(settings).catch(() => {
+    throw new Error(en['error.tailscaleMissing']);
   });
-  const raw = load(cfg.filename);
-  if (!raw.funnel || raw.publicOrigin !== cfg.publicOrigin)
-    save(cfg.filename, { ...raw, publicOrigin: cfg.publicOrigin, funnel: true });
+  if (settings.browser && ['NeedsLogin', 'Stopped', 'Starting', 'NoState'].includes(state?.BackendState)) {
+    settings.notify('cli.tailscaleLogin');
+    await command(['up'], settings);
+    state = await status(settings.run, ['status', '--json', '--peers=false']);
+  }
+  const name = state?.Self?.DNSName?.replace(/\.$/, '').toLowerCase();
+  ensure(
+    state?.BackendState === 'Running' && /^[a-z0-9.-]+\.ts\.net$/.test(name),
+    en['error.tailscaleDns'],
+  );
+  return `https://${name}`;
+}
+
+// Called with the project lock and both loopback sockets held. Resolve the
+// issuer before creating the OAuth provider or reading its saved grants.
+export async function connectFunnel(
+  cfg,
+  {
+    requested = false,
+    browser,
+    run = promisify(execFile),
+    launch = foreground,
+    timeout = browser ? 180000 : 15000,
+    notify = () => {},
+    warn = () => {},
+  } = {},
+) {
+  if (!requested && (cfg.funnel === false || (cfg.publicOrigin && !cfg.funnel))) return;
+  const settings = { browser, run, launch, timeout, notify, warn };
+  let session;
+  try {
+    const publicOrigin = await hostname(settings);
+    ensure(
+      requested || !cfg.publicOrigin || publicOrigin === cfg.publicOrigin,
+      en['error.tailscaleChanged'],
+    );
+    // Automatic startup must not replace a user's private Serve handler or a
+    // different project's Funnel. Leave all other ports and sessions alone.
+    const active = await status(run, ['funnel', 'status', '--json']);
+    ensure(
+      ![active, ...Object.values(active?.Foreground ?? {})].some((s) => s?.TCP?.[443]),
+      en['error.funnelBusy'],
+    );
+    notify('cli.funnelStarting');
+    session = await command(
+      ['funnel', '--https=443', `http://127.0.0.1:${cfg.mcpPort}`],
+      settings,
+      publicOrigin,
+    );
+    if (!cfg.funnel || cfg.publicOrigin !== publicOrigin) {
+      // Approval may have taken a while. Do not overwrite an edited profile or
+      // adopt a different project's permissions/ports without restarting.
+      const raw = load(cfg.filename);
+      ensure(
+        profileId(configure(raw, cfg.storage, cfg.filename)) === profileId(cfg),
+        'Running profile mismatch',
+      );
+      const updated = { ...raw, publicOrigin, funnel: true };
+      session.profile = configure(updated, cfg.storage, cfg.filename);
+      save(cfg.filename, updated);
+    }
+    return session;
+  } catch (error) {
+    await session?.close();
+    if (requested || session) throw error;
+    warn(error.message);
+    return { error: error.message };
+  }
 }

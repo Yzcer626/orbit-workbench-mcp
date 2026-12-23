@@ -28,8 +28,7 @@ function appBase() {
   });
   return app;
 }
-function rpcApp(w, auth) {
-  const app = appBase();
+function rpcApp(app, w, auth) {
   const { issuer, mcpPort, publicOrigin } = w.cfg;
   const hosts = new Set([new URL(issuer).host, `127.0.0.1:${mcpPort}`, `localhost:${mcpPort}`]);
   app.use((req, res, next) => {
@@ -77,10 +76,8 @@ function rpcApp(w, auth) {
   app.use((err, _req, res, _next) => {
     if (!res.headersSent) res.status(err.status || 500).json({ error: 'Request could not be processed' });
   });
-  return app;
 }
-function adminApp(w, key, auth, stdio, panel, stop, startup) {
-  const app = appBase();
+function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
   const expected = new URL(w.cfg.admin);
   app.use((req, res, next) => {
     if (
@@ -134,6 +131,7 @@ function adminApp(w, key, auth, stdio, panel, stop, startup) {
       ...w.state(locale || req.orbitLocale),
       stdio,
       endpoint: auth.resource?.href,
+      funnel: funnel && { active: !funnel.error, error: funnel.error },
       oauthEnabled: !stdio && oauthEnabled(w.cfg),
       panel: panel.session,
       locale,
@@ -238,7 +236,6 @@ function adminApp(w, key, auth, stdio, panel, stop, startup) {
   app.use((err, _req, res, _next) => {
     if (!res.headersSent) res.status(400).json({ error: errorText(err) });
   });
-  return app;
 }
 function listen(app, port) {
   return new Promise((resolve, reject) => {
@@ -246,9 +243,14 @@ function listen(app, port) {
     server.once('error', reject);
   });
 }
-export async function serve(w, stdio = false, onStop, { oneClick = false, openApp, openBrowser } = {}) {
+export async function serve(
+  w,
+  stdio = false,
+  onStop,
+  { oneClick = false, openApp, openBrowser, publish } = {},
+) {
   const key = token();
-  let startup, auth;
+  let startup, auth, funnel;
   const servers = [];
   const file = path.join(w.cfg.storage, 'panel.json');
   const panel = {
@@ -261,6 +263,7 @@ export async function serve(w, stdio = false, onStop, { oneClick = false, openAp
   };
   const lock = await lockWorkspace(w.cfg.root);
   const timer = setInterval(() => {
+    if (!auth) return;
     try {
       auth.prune();
       if (panel.session && !w.sessions.has(panel.session)) panel.set(null);
@@ -274,6 +277,8 @@ export async function serve(w, stdio = false, onStop, { oneClick = false, openAp
     (closing ??= (async () => {
       clearInterval(timer);
       startup?.controller.abort();
+      // Keep ownership of the port until this instance's proxy has exited.
+      await funnel?.close?.();
       for (const server of servers) {
         server.close();
         server.closeAllConnections();
@@ -290,16 +295,26 @@ export async function serve(w, stdio = false, onStop, { oneClick = false, openAp
       }
     })());
   try {
+    // Reserve both sockets before publishing. Do not serve routes, replace
+    // the tray URL or touch cached authorizations until the issuer is final.
+    const admin = appBase();
+    servers.push(await listen(admin, w.cfg.adminPort));
+    const rpc = stdio ? null : appBase();
     if (stdio) w.openSession('stdio', 'Local stdio');
-    else startup = new Startup(w.cfg, oneClick, openApp, openBrowser);
+    else {
+      servers.push(await listen(rpc, w.cfg.mcpPort));
+      funnel = await publish?.(w.cfg);
+      if (funnel?.profile) w.cfg = funnel.profile;
+      startup = new Startup(w.cfg, oneClick, openApp, openBrowser);
+    }
     const resource = stdio ? undefined : initializeEndpoint(w.cfg);
     auth = new Provider(w.cfg, w, startup?.options.reconnect, resource);
-    servers.push(
-      await listen(adminApp(w, key, auth, stdio, panel, onStop || close, startup), w.cfg.adminPort),
-    );
-    if (!stdio) servers.push(await listen(rpcApp(w, auth), w.cfg.mcpPort));
-    if (!stdio) auth.restore();
-    return { key, auth, close, startup };
+    adminApp(admin, w, key, auth, stdio, panel, onStop || close, startup, funnel);
+    if (!stdio) {
+      rpcApp(rpc, w, auth);
+      auth.restore();
+    }
+    return { key, auth, close, startup, funnel };
   } catch (err) {
     await close();
     if (err.code === 'EADDRINUSE')

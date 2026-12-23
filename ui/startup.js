@@ -49,12 +49,21 @@ export function connection(ctx) {
   if (ctx.data.stdio)
     return controlGroup('connect', 'Orbit MCP', flex(pill('stdio'), help('stdio', t('stdioHint'))));
   const { authorized, lastRequest, expiresAt, reconnect } = ctx.data.connection;
+  const { funnel } = ctx.data;
   const date = (ms) => new Date(ms).toLocaleString(t.locale);
   const metric = (title, value) => el('div', '', el('dt', '', title), el('dd', '', value));
   return controlGroup(
     'connect',
     'Orbit MCP',
-    connectionStatus(ctx.data.connection),
+    flex(
+      funnel &&
+        pill(
+          t(funnel.active ? 'startup.funnelOnline' : 'startup.funnelOffline'),
+          funnel.active ? 'done' : 'waiting',
+        ),
+      connectionStatus(ctx.data.connection),
+    ),
+    funnel?.error && el('small', 'warn', t.message(funnel.error)),
     el(
       'div',
       'endpoint',

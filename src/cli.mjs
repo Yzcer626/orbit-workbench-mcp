@@ -9,9 +9,9 @@ import { Workbench } from './workbench.mjs';
 import { serve } from './http.mjs';
 import { buildMcp } from './mcp.mjs';
 import { profile, setup, prepareProfile, geminiConfig, diagnostics } from './system.mjs';
-import { pinnedProfile, runningProfile } from './startup.mjs';
+import { openBrowser, pinnedProfile, runningProfile } from './startup.mjs';
 import { startTray } from './tray.mjs';
-import { funnelProfile, startFunnel } from './funnel.mjs';
+import { connectFunnel } from './funnel.mjs';
 import { atomic, ensure, errorText, pause } from './common.mjs';
 import { preferredLocale } from './preferences.mjs';
 import { translator } from '../ui/i18n.js';
@@ -140,20 +140,28 @@ async function main() {
     console.log(t('cli.stopRequested'));
     return;
   }
-  if (oneClick) {
-    cfg = await funnelProfile(cfg, values.funnel);
-    if (await reuse(cfg, link, mode)) return;
-  }
+  if (oneClick && (await reuse(cfg, link, mode))) return;
+  const publish = (profile) =>
+    connectFunnel(profile, {
+      requested: values.funnel,
+      browser: mode ? openBrowser : undefined,
+      notify: (key) => console.log('Orbit:', t(key)),
+      warn: (message) => console.warn('Orbit:', t.message(message)),
+    });
   const w = new Workbench(cfg);
   let service;
   try {
-    service = await serve(w, stdio, () => stop().finally(() => process.exit(0)), { oneClick });
+    service = await serve(w, stdio, () => stop().finally(() => process.exit(0)), {
+      oneClick,
+      publish: oneClick ? publish : undefined,
+    });
+    cfg = w.cfg;
   } catch (error) {
     if (oneClick && error.code === 'ORBIT_WORKSPACE_BUSY') {
       await w.close();
       for (let i = 0; i < 12; i++) {
         await pause(150);
-        if (await reuse(cfg, link, mode)) return;
+        if (await reuse(getConfig(filename), link, mode)) return;
       }
     }
     throw error;
@@ -166,12 +174,16 @@ async function main() {
     if (fs.existsSync(link) && fs.readFileSync(link, 'utf8') === url) fs.unlinkSync(link);
     await service.close();
   };
-  for (const signal of ['SIGINT', 'SIGTERM'])
+  for (const signal of [
+    'SIGINT',
+    'SIGTERM',
+    'SIGHUP',
+    ...(process.platform === 'win32' ? ['SIGBREAK'] : []),
+  ])
     process.once(signal, () => {
       stop().finally(() => process.exit(0));
     });
   try {
-    if (oneClick && cfg.funnel) await startFunnel(cfg, service.startup.controller.signal);
     atomic(link, url);
   } catch (e) {
     await service.close();
@@ -196,7 +208,11 @@ async function main() {
           t('field.mode') +
           '    ' +
           [
-            cfg.publicOrigin ? 'OAuth HTTPS' : t('loopback'),
+            service.funnel
+              ? t(service.funnel.error ? 'startup.funnelOffline' : 'startup.funnelOnline')
+              : cfg.publicOrigin
+                ? 'OAuth HTTPS'
+                : t('loopback'),
             cfg.readOnly ? t('readOnly') : t.value('mode', w.permissions.resolve('console').mode),
             t('sandbox') + ': ' + t(w.permissions.available ? 'verified' : 'unavailable'),
           ].join(' · '),

@@ -134,9 +134,19 @@ export async function setup(target) {
     ensure(['inherit', 'review', 'turbo', ...(sandbox ? ['auto'] : [])].includes(mode), 'Invalid mode');
     raw.readOnly = (await ask(t('cli.write'), 'no')) !== 'YES';
     raw.allowPush = false;
-    const origin = await ask(t('cli.origin'), raw.publicOrigin || '-');
-    if (origin !== raw.publicOrigin) delete raw.funnel;
-    raw.publicOrigin = origin === '-' ? '' : origin;
+    const origin = await ask(t('cli.origin'), raw.publicOrigin || (raw.funnel === false ? '-' : 'auto'));
+    if (origin === '-') {
+      raw.publicOrigin = '';
+      raw.funnel = false;
+    } else if (origin === 'auto') {
+      if (!raw.funnel) {
+        raw.publicOrigin = '';
+        delete raw.funnel;
+      }
+    } else if (origin !== raw.publicOrigin) {
+      raw.publicOrigin = origin;
+      delete raw.funnel;
+    }
     raw.adminPort = Number(await ask(t('consolePort'), String(raw.adminPort)));
     raw.mcpPort = Number(await ask(t('mcpPort'), String(raw.mcpPort)));
     const cfg = configure(raw, home, file);

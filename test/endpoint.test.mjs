@@ -10,7 +10,7 @@ import { configure } from '../src/config.mjs';
 import { serve } from '../src/http.mjs';
 import { Workbench } from '../src/workbench.mjs';
 import { endpointFile, readEndpoint } from '../src/endpoint.mjs';
-import { funnelProfile, startFunnel } from '../src/funnel.mjs';
+import { connectFunnel } from '../src/funnel.mjs';
 
 test('per-project seed, tray URL and live sign-in setting survive restart independently of grants', async (t) => {
   const { w, cfg } = await fixture(t);
@@ -68,52 +68,149 @@ test('per-project seed, tray URL and live sign-in setting survive restart indepe
   assert.equal((await request(cfg.issuer + '/authorize')).status, 400);
 });
 
-test('Funnel is opt-in, resolves the ts.net origin and forwards only the active MCP port until shutdown', async (t) => {
+const origin = 'https://orbit.example.ts.net';
+function status(name = 'Orbit.Example.ts.net.', state = 'Running') {
+  return { stdout: JSON.stringify({ BackendState: state, Self: { DNSName: name } }) };
+}
+function proxy(output) {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.connected = true;
+  child.disconnect = (code = 0) => {
+    child.connected = false;
+    child.stdout.end();
+    child.stderr.end();
+    child.emit('exit', code);
+  };
+  queueMicrotask(() => output(child));
+  return child;
+}
+
+test('automatic first-run setup opens only Tailscale approvals and waits for the exact DNS name', async (t) => {
   const { cfg, raw, storage } = await fixture(t);
   cfg.filename = path.join(storage, 'profile.json');
   save(cfg.filename, raw);
-  const status = async (_cli, args) => {
+  let loggedIn = false,
+    installed = process.platform !== 'win32';
+  const run = async (cli, args) => {
+    if (cli === 'winget.exe') {
+      assert.deepEqual(args, [
+        'install',
+        '--id',
+        'Tailscale.Tailscale',
+        '--exact',
+        '--source',
+        'winget',
+        '--interactive',
+      ]);
+      installed = true;
+      return;
+    }
+    if (args[0] === 'funnel') return { stdout: JSON.stringify({ TCP: { 8443: { HTTPS: true } } }) };
     assert.deepEqual(args, ['status', '--json', '--peers=false']);
-    return {
-      stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'orbit.example.ts.net.' } }),
-    };
+    if (!installed) throw Object.assign(new Error(), { code: 'ENOENT' });
+    return loggedIn ? status() : status('', 'NeedsLogin');
   };
-  assert.equal(await funnelProfile(cfg, false, assert.fail), cfg);
-  await assert.rejects(
-    funnelProfile(cfg, true, async () => {
-      throw new Error('missing');
+  const opened = [];
+  const browser = async (url) => opened.push(url);
+  const launch = t.mock.fn((_cli, args) =>
+    proxy((child) => {
+      if (args[0] === 'up') {
+        child.stderr.write('\thttps://login.tailscale.com/a/test\n');
+        loggedIn = true;
+        child.disconnect();
+      } else {
+        assert.deepEqual(args, ['funnel', '--https=443', `http://127.0.0.1:${cfg.mcpPort}`]);
+        child.stdout.write('https://login.tailscale.com.example.org/not-auth\n');
+        child.stdout.write('  https://login.tailscale.com/f/funnel\n');
+        child.stdout.write('Available on the internet:\n\n' + origin + '/\n');
+      }
     }),
-    /Tailscale CLI/,
   );
-  const remote = await funnelProfile(cfg, true, status);
-  assert.equal(remote.issuer, 'https://orbit.example.ts.net');
-  const controller = new AbortController();
-  const proxy = (announce) => (_cli, args) => {
-    assert.deepEqual(args, ['funnel', '--https=443', `http://127.0.0.1:${cfg.mcpPort}`]);
-    const proc = new EventEmitter();
-    proc.stdout = new PassThrough();
-    proc.stderr = new PassThrough();
-    proc.kill = () => {
-      proc.stdout.end();
-      proc.stderr.end();
-      proc.emit('close');
-    };
-    queueMicrotask(() => (announce ? proc.stdout.write(remote.issuer + '/\n') : proc.kill()));
-    return proc;
+  const session = await connectFunnel(cfg, { run, browser, launch });
+  assert.deepEqual(opened, ['https://login.tailscale.com/a/test', 'https://login.tailscale.com/f/funnel']);
+  assert.equal(session.profile.issuer, origin);
+  assert.deepEqual(load(cfg.filename), { ...raw, funnel: true, publicOrigin: origin });
+  const child = launch.mock.calls.at(-1).result;
+  await session.close();
+  assert.equal(child.connected, false);
+  assert.equal(session.error, undefined);
+});
+
+test('offline, declined, timed out or renamed Funnel never overwrites a project or an existing proxy', async (t) => {
+  const { cfg, raw, storage } = await fixture(t);
+  cfg.filename = path.join(storage, 'profile.json');
+  save(cfg.filename, raw);
+  const skip = t.mock.fn(assert.fail);
+  for (const extra of [{ funnel: false }, { publicOrigin: 'https://custom.example.org' }])
+    assert.equal(await connectFunnel({ ...cfg, ...extra }, { run: skip }), undefined);
+  assert.equal(skip.mock.callCount(), 0);
+  const missing = async () => {
+    throw Object.assign(new Error(), { code: 'ENOENT' });
   };
-  await assert.rejects(startFunnel(remote, controller.signal, proxy(false)), /did not start/);
-  assert.deepEqual(load(cfg.filename), raw);
-  const launch = t.mock.fn(proxy(true));
-  await startFunnel(remote, controller.signal, launch);
-  const child = launch.mock.calls[0].result;
-  const saved = configure(load(cfg.filename), storage, cfg.filename);
-  assert.equal(saved.funnel, true);
-  assert.deepEqual(await funnelProfile(saved, false, status), remote);
-  const service = await serve(new Workbench(saved));
+  assert.match((await connectFunnel(cfg, { run: missing })).error, /Tailscale CLI/);
+  await assert.rejects(connectFunnel(cfg, { requested: true, run: missing }), /Tailscale CLI/);
+  assert.match((await connectFunnel(cfg, { run: async () => status('', 'NeedsLogin') })).error, /Sign in/);
+  const inUse = { TCP: { 443: { HTTPS: true } } };
+  for (const active of [inUse, { Foreground: { existing: inUse } }]) {
+    const busy = await connectFunnel(cfg, {
+      run: async (_cli, args) => (args[0] === 'status' ? status() : { stdout: JSON.stringify(active) }),
+      launch: skip,
+    });
+    assert.match(busy.error, /port 443/);
+  }
+  const run = async () => status();
+  for (const output of [
+    (child) => child.disconnect(1),
+    (child) => child.stdout.write(`Waiting for ${origin}/\n${origin}.other.example/\n`),
+  ]) {
+    const launch = t.mock.fn(() => proxy(output));
+    const result = await connectFunnel(cfg, { run, launch, timeout: 35 });
+    assert.match(result.error, /Funnel is not running/);
+    assert.equal(launch.mock.calls[0].result.connected, false);
+    assert.deepEqual(load(cfg.filename), raw);
+  }
+  const saved = { ...raw, publicOrigin: origin, funnel: true };
+  save(cfg.filename, saved);
+  const previous = configure(saved, storage, cfg.filename);
+  const renamed = await connectFunnel(previous, {
+    run: async () => status('new.example.ts.net.'),
+    launch: skip,
+  });
+  assert.match(renamed.error, /hostname changed/);
+  assert.equal(skip.mock.callCount(), 0);
+  assert.deepEqual(load(cfg.filename), saved);
+});
+
+test('failed or interrupted forwarding is visible in the console and does not erase the saved HTTPS URL', async (t) => {
+  const { w, cfg, raw, storage } = await fixture(t, { funnel: true, publicOrigin: origin });
+  cfg.filename = path.join(storage, 'profile.json');
+  save(cfg.filename, raw);
+  const launch = t.mock.fn(() => proxy((child) => child.stdout.write(origin + '/\n')));
+  const service = await serve(w, false, undefined, {
+    publish: (profile) => connectFunnel(profile, { run: async () => status(), launch }),
+  });
   t.after(() => service.close());
-  const state = readEndpoint(saved);
-  assert.equal(state.endpoint, remote.issuer + state.mcpPath);
-  assert.equal(state.oauthEnabled, false);
-  controller.abort();
-  assert.ok(child.stdout.writableEnded);
+  const state = async () =>
+    (await fetch(cfg.admin + '/api/state', { headers: { 'x-orbit-admin': service.key } })).json();
+  const first = await state();
+  assert.equal(first.funnel.active, true);
+  assert.equal(first.endpoint, origin + readEndpoint(cfg).mcpPath);
+  launch.mock.calls[0].result.disconnect(1);
+  const next = await state();
+  assert.equal(next.funnel.active, false);
+  assert.match(next.funnel.error, /not running/);
+  assert.equal(next.endpoint, first.endpoint);
+  assert.equal(next.oauthEnabled, false);
+  assert.deepEqual(load(cfg.filename), raw);
+  await service.close();
+  const offline = await serve(new Workbench(cfg), false, undefined, {
+    publish: (profile) => connectFunnel(profile, { run: async () => status('', 'NeedsLogin') }),
+  });
+  t.after(() => offline.close());
+  assert.equal(offline.auth.resource.href, first.endpoint);
+  assert.equal(readEndpoint(cfg).endpoint, first.endpoint);
+  assert.match(offline.funnel.error, /Sign in/);
+  assert.deepEqual(load(cfg.filename), raw);
 });

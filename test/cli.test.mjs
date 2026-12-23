@@ -64,7 +64,7 @@ test('the two shortcuts and npm commands bootstrap the same installation, never 
   assert.deepEqual(fs.readdirSync(root), []);
 });
 
-test('a new project skips occupied defaults, stays read-only and works with either launcher', async (t) => {
+test('both launchers reuse one automatic public URL and stop their own proxy on exit', async (t) => {
   const { storage, folder } = await fixture(t);
   const root = path.join(folder, '项目 with spaces');
   fs.mkdirSync(root);
@@ -82,36 +82,80 @@ test('a new project skips occupied defaults, stays read-only and works with eith
     env: { ...process.env, ORBIT_HOME: storage },
     timeout: 30000,
   };
-  const child = spawn(process.execPath, ['scripts/bootstrap.mjs', 'antigravity', '--headless', root], {
-    ...options,
-    stdio: 'ignore',
-  });
-  const exited = once(child, 'exit');
-  try {
-    const find = () => fs.readdirSync(storage).find((name) => name.startsWith('console-'));
+  const args = (mode) => [
+    '--import',
+    './test/fake-tailscale.mjs',
+    'scripts/bootstrap.mjs',
+    mode,
+    '--headless',
+    root,
+  ];
+  const find = () => fs.readdirSync(storage).find((name) => name.startsWith('console-'));
+  const calls = () =>
+    fs
+      .readFileSync(path.join(storage, 'funnel.log'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  let child, exited;
+  const start = async (mode) => {
+    child = spawn(process.execPath, args(mode), { ...options, stdio: 'ignore' });
+    exited = once(child, 'exit');
     for (let i = 0; i < 200 && !find() && child.exitCode === null; i++) await pause(50);
     assert.ok(find());
+    const url = new URL(fs.readFileSync(path.join(storage, find()), 'utf8'));
+    const state = await fetch(url.origin + '/api/state', {
+      headers: { 'x-orbit-admin': url.hash.slice(1) },
+    });
+    return state.json();
+  };
+  try {
+    const first = await start('antigravity');
     const profiles = path.join(storage, 'profiles');
     const file = path.join(profiles, fs.readdirSync(profiles)[0]);
     const cfg = load(file);
     assert.equal(cfg.root, root);
     assert.equal(cfg.readOnly, true);
-    assert.equal(cfg.publicOrigin, '');
+    assert.equal(cfg.publicOrigin, 'https://orbit.test.ts.net');
+    assert.equal(cfg.funnel, true);
+    assert.match(first.endpoint, /^https:\/\/orbit\.test\.ts\.net\/[\w-]{32}\/mcp$/);
+    assert.equal(first.oauthEnabled, false);
+    assert.equal(first.funnel.active, true);
     assert.equal(cfg.allowPush, false);
     assert.notEqual(cfg.adminPort, 4317);
     assert.equal(find(), `console-${cfg.adminPort}.txt`);
-    const second = await run(
-      process.execPath,
-      ['scripts/bootstrap.mjs', 'browser', '--headless', root],
-      options,
-    );
+    const second = await run(process.execPath, args('browser'), options);
     assert.match(second.stdout, /已复用运行中的 Orbit/);
+    const pid = calls()[2][0];
+    assert.deepEqual(calls(), [
+      ['status', '--json', '--peers=false'],
+      ['funnel', 'status', '--json'],
+      [pid, 'funnel', '--https=443', `http://127.0.0.1:${cfg.mcpPort}`],
+    ]);
+    process.kill(pid, 0);
     assert.deepEqual(load(file), cfg);
     assert.deepEqual(fs.readdirSync(root), []);
     await run(process.execPath, ['src/cli.mjs', 'stop', root], options);
     assert.equal((await exited)[0], 0);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    const reopened = await start('browser');
+    assert.equal(reopened.endpoint, first.endpoint);
+    assert.equal(calls().length, 6);
+    const newPid = calls()[5][0];
+    process.kill(newPid, 0);
+    child.kill('SIGKILL'); // No opportunity to run Orbit's exit handlers.
+    await exited;
+    for (let i = 0; i < 100; i++) {
+      try {
+        process.kill(newPid, 0);
+      } catch {
+        break;
+      }
+      await pause(30);
+    }
+    assert.throws(() => process.kill(newPid, 0), { code: 'ESRCH' });
   } finally {
-    if (child.exitCode === null) child.kill();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
   }
 });
 
@@ -142,7 +186,7 @@ test('isolated Gemini demo defaults to read only, doctor and panel builder expos
   assert.equal(config.publicOrigin, '');
   assert.equal(config.readOnly, true);
   assert.equal(config.allowPush, false);
-  save(file, { ...config, adminPort: cfg.adminPort, mcpPort: cfg.mcpPort });
+  save(file, { ...config, adminPort: cfg.adminPort, mcpPort: cfg.mcpPort, funnel: false });
   const child = spawn(process.execPath, ['scripts/bootstrap.mjs', 'browser', '--headless'], {
     ...options,
     stdio: 'ignore',

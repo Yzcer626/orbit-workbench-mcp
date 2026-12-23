@@ -143,7 +143,7 @@ test('desktop controls are local only, accept no URLs or executable paths and co
 });
 
 test('one-click CLI pins the right profile, reuses a running service, restores in a fresh Node process and refuses changed settings', async (t) => {
-  const { storage, cfg, raw } = await fixture(t, { readOnly: true });
+  const { storage, cfg, raw } = await fixture(t, { readOnly: true, funnel: false });
   const options = {
     cwd: base,
     windowsHide: true,

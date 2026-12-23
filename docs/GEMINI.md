@@ -2,21 +2,21 @@
 
 先用 **`Orbit-Browser.cmd`（`npm run browser`）或 `Orbit-Antigravity.cmd`（`npm run antigravity`）** 打开工作台。两个入口的 MCP 配置相同，可在「设置 → 一键启动与重连」固定项目。浏览器登录与 Orbit 授权相互独立。详见 [启动和重连](V2.1.md)。
 
-**仅需本机控制台时，到这里即可。** 若要让 Gemini 云端调用 Orbit，不能直接填写 `127.0.0.1` 或 GitHub 仓库地址。需要自己控制的公网 HTTPS 域名和支持自定义应用的账号。是否开放、菜单名称和使用限制以账号页面为准。
+Gemini 云端不能直接访问 `127.0.0.1` 或把 GitHub 仓库地址当作 MCP 服务。需要可访问的公网 HTTPS 地址和支持自定义应用的账号。是否开放、菜单名称和使用限制以账号页面为准。
 
-## 1. 为现有项目设置 HTTPS 源
+## 1. 获取项目的 HTTPS 地址
 
-**自动方式：Tailscale Funnel**。先停止当前服务。已安装并登录 Tailscale 的用户可用原来的任一入口：
+**默认自动开启 [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel)**。直接启动即可，不需要单独运行代理或填写域名。
 
-```powershell
-npm run browser -- --funnel
-# 或指定项目，用 Antigravity 打开
-npm run antigravity -- --funnel "D:\Projects\my-app"
-```
+1. 首次桌面启动时，Windows 如果找不到 Tailscale，会尝试通过 WinGet 打开安装程序。请确认安装，并在 Tailscale 网页完成登录与 Funnel 授权。其他系统或没有 WinGet 时，请先[安装 Tailscale](https://tailscale.com/download)。`--headless` 不安装软件或打开网页。
+2. 看到「连接客户端 → 公网转发已开启」后，从控制台或托盘复制 `https://设备名.网络名.ts.net/<key>/mcp`，直接到第 3 步配对。只转发本项目实际绑定的 MCP 端口，**不会自动开启 OAuth 登录授权**。
+3. 点「停止工作台」、运行 `npm run stop` 或在原终端按 `Ctrl+C`，Orbit 会结束自己的转发，不关闭其他服务。只关闭网页不会停止工作台。下次从任一入口启动同一项目，自动使用保存的域名和同一个项目密钥路径。
 
-首次按 Tailscale 的提示允许 [Funnel](https://tailscale.com/docs/features/tailscale-funnel)。工作台读取本机的 `*.ts.net` 名称，只将 HTTPS 转发至当前项目的 MCP 端口。Funnel 报告地址后，项目配置会保存 `publicOrigin` 与 `funnel: true`。此后双击原启动脚本即可复用，不需要手填域名或单独开代理。正常退出工作台也会结束这次转发。**公网访问与 OAuth 开关是两回事**，关闭登录不会关闭公网入口。若要回到本机模式，先停止工作台，将项目配置中的 `publicOrigin` 改为空字符串并删除 `funnel`，再启动。改换 HTTPS 源后需重新配对。
+**若显示「公网转发未开启」**：本机控制台仍然可用。按提示检查 Tailscale 登录、MagicDNS、Funnel 权限和 HTTPS 443 端口占用后重启工作台。只有 Funnel 确认地址后才会保存 `publicOrigin` 和 `funnel: true`。保留原来的 `ORBIT_HOME`、项目目录和 Tailscale 设备域名；若设备或网络改名，Orbit 会保留原地址而不向新域名转发。确实要换域名时，用原命令追加 `-- --funnel` 确认更换，再重新配对。
 
-使用自动方式的用户可直接跳至第 3 步。以下为**自备反向代理**的方式。
+**仅本机使用**：在 `npm run setup` 的 HTTPS 源处填 `-` 并保存，或在项目配置中设 `"publicOrigin": ""` 和 `"funnel": false`。填 `auto` 恢复自动配置。修改配置后重新启动。
+
+### 自备反向代理（可选）
 
 先停止对应服务。在仓库目录运行 `npm run setup`，路径留空配置默认演示副本，或直接用 `npm run setup -- "D:\Projects\my-app"` 配置指定项目。核对预设、权限和实际 MCP 端口，填写你控制的 HTTPS 源并确认保存。建议先保留只读和禁止推送，初次试连后再按需允许写入。**保存配置不会自动开通公网。**
 
@@ -25,6 +25,7 @@ npm run antigravity -- --funnel "D:\Projects\my-app"
 ```json
 {
   "publicOrigin": "https://your-mcp.example.org",
+  "funnel": false,
   "readOnly": true,
   "allowPush": false,
   "ignore": ["private/", "customers/", "internal-data/**"]
@@ -93,6 +94,6 @@ npm run check:gemini -- --config <只读验收配置路径>
 - **授权页回调不匹配**：仅接受 [Google 官方列出的 OAuth 回调域](https://developers.google.com/connected-apps/mcp/oauth) 下的 `/a/` 或 `/r/` 路径，不要放宽到任意地址。
 - **工具显示待审批**：批准后让客户端用同一 ID 调 `review_status`，文件批准后 `verify` 仍可能要求单独批准，查看 `verificationReviewId`，再按 `jobId` 调 `job_logs`。超过 10 分钟请求会失效；可用 `review_list` 找回当前进程的请求。
 - **重启或令牌过期**：开启自动重连后，有效的授权记录可以跨重启使用。访问令牌最长 1 小时，客户端可在授权有效期内刷新；关闭时重启失效。若更换配置、授权失效或客户端不支持刷新，请在 Gemini 重新连接，必要时移除旧连接再注册。控制台「撤销全部授权」可立即停止原有令牌的新请求，但不会自动终止已经批准的进程，需单独停止。
-- **用完关闭**：停止任务、关闭公网代理，再 `Ctrl+C` 退出。若不希望下次复用，请在退出前先撤销全部授权并断开 Gemini。
+- **用完关闭**：停止任务，再 `Ctrl+C` 退出；自备代理需另外关闭。若不希望下次复用，请在退出前先撤销全部授权并断开 Gemini。
 
 本仓库测试覆盖本地模拟的 DCR、S256 PKCE、配对、刷新、撤销和实际 MCP 请求；它们不能替代你的公网域名与真实 Google 账号联调。
