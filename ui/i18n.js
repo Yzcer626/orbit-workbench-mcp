@@ -18,7 +18,6 @@ for (const [text, key] of messages) {
   if (match) parameterized.push({ key, prefix: match[1], param: match[2], suffix: match[3] });
 }
 const legacyReasons = new Map([
-  ['Read only', 'reason.readOnly'],
   ['Sandbox unavailable or lost', 'reason.sandboxLost'],
   ['Project trust required', 'reason.noTrust'],
   ['New or modified preset', 'reason.changed'],

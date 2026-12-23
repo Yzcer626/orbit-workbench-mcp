@@ -30,16 +30,18 @@ export function launcher(ctx) {
         ? el('span', 'warn', t.value('launch', status))
         : t.value('launch', status),
     failed && options.openGemini && ctx.copy('https://gemini.google.com/app', t('startup.copy')),
-    button(
-      t('startup.browser'),
-      () => window.open('https://gemini.google.com/app', '_blank', 'noopener,noreferrer'),
-      'outline',
-      'browser',
-    ),
+    !ctx.platform.embedded &&
+      button(
+        t('startup.browser'),
+        () => window.open('https://gemini.google.com/app', '_blank', 'noopener,noreferrer'),
+        'outline',
+        'browser',
+      ),
     start,
   );
 }
-export function connectionStatus({ state, authorized }) {
+export function connectionStatus({ connection: { state, authorized }, funnel }) {
+  if (funnel?.active === false) return pill(t('startup.funnelOffline'), 'waiting');
   return pill(
     t.value('connection', state),
     state === 'received' ? 'done' : authorized ? 'running' : 'waiting',
@@ -49,28 +51,25 @@ export function connection(ctx) {
   if (ctx.data.stdio)
     return controlGroup('connect', 'Orbit MCP', flex(pill('stdio'), help('stdio', t('stdioHint'))));
   const { authorized, lastRequest, expiresAt, reconnect } = ctx.data.connection;
-  const { funnel } = ctx.data;
+  const { funnel, remote, root, endpoint } = ctx.data;
+  const project = el('small', '', root.split(/[\\/]/).at(-1));
+  project.title = root;
   const date = (ms) => new Date(ms).toLocaleString(t.locale);
   const metric = (title, value) => el('div', '', el('dt', '', title), el('dd', '', value));
   return controlGroup(
     'connect',
     'Orbit MCP',
-    flex(
-      funnel &&
-        pill(
-          t(funnel.active ? 'startup.funnelOnline' : 'startup.funnelOffline'),
-          funnel.active ? 'done' : 'waiting',
-        ),
-      connectionStatus(ctx.data.connection),
-    ),
+    flex(project, funnel?.active && pill(t('startup.funnelOnline'), 'done'), connectionStatus(ctx.data)),
     funnel?.error && el('small', 'warn', t.message(funnel.error)),
-    el(
-      'div',
-      'endpoint',
-      explain(t('endpoint'), t('endpointHint')),
-      el('code', '', ctx.data.endpoint),
-      ctx.copy(ctx.data.endpoint),
-    ),
+    endpoint &&
+      !(remote && funnel?.active === false) &&
+      el(
+        'div',
+        'endpoint',
+        explain(t(remote ? 'endpoint' : 'localEndpoint'), t(remote ? 'endpointHint' : 'localEndpointHint')),
+        el('code', '', endpoint),
+        ctx.copy(endpoint),
+      ),
     el(
       'dl',
       'connection-facts',

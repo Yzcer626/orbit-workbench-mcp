@@ -25,27 +25,11 @@ import {
 } from './shared.js';
 import { settings, choose } from './settings.js';
 import { connection, launcher, connectionStatus } from './startup.js';
-import { conversations } from './conversations.js';
+import { conversations, resetConversations } from './conversations.js';
+import { platform } from './browser.js';
 const $ = (id) => document.getElementById(id);
-const fragment = location.hash.slice(1);
-if (fragment) history.replaceState(null, '', location.pathname);
-let key = fragment || sessionStorage.getItem('orbit');
-if (fragment.startsWith('open=')) {
-  key = null;
-  try {
-    const res = await fetch('/console/session', {
-      method: 'POST',
-      headers: { 'x-orbit-ticket': fragment.slice(5) },
-      redirect: 'error',
-    });
-    if (res.ok) key = (await res.json()).key;
-  } catch {
-    /* Normal offline message below. */
-  }
-}
-if (key) sessionStorage.setItem('orbit', key);
-setLocale(localStorage.getItem('lang'));
-document.documentElement.dataset.theme = localStorage.getItem('theme') || 'system';
+setLocale(platform.preferences?.getItem('lang'));
+document.documentElement.dataset.theme = platform.preferences?.getItem('theme') || 'system';
 const tabs = [
   'home',
   'chat',
@@ -62,6 +46,7 @@ const badge = (s) => pill(t.value('status', s), s);
 const dateTime = (value) => new Date(value).toLocaleString(t.locale);
 const time = (value) => new Date(value).toLocaleTimeString(t.locale);
 function reviewTitle(r) {
+  if (r.kind === 'read') return t.value('reader', r.title);
   if (r.kind === 'git') return 'Git · ' + t.value('action', r.title.split(' · ')[1]);
   if (r.kind === 'browser') return t('qa') + ' · ' + r.title.split(' · ')[1];
   if (r.kind === 'worktree') return t('worktreeTitle');
@@ -69,7 +54,7 @@ function reviewTitle(r) {
   if (r.importPath) return t('importTitle', { path: r.importPath });
   return r.title;
 }
-let tab = sessionStorage.getItem('tab') || 'home',
+let tab = platform.tabs?.getItem('tab') || 'home',
   state,
   session = 'console',
   lastMenu,
@@ -80,6 +65,7 @@ let tab = sessionStorage.getItem('tab') || 'home',
 const selected = {},
   scroll = {};
 const ctx = {
+  platform,
   api,
   dialog,
   confirm: confirmAction,
@@ -130,17 +116,8 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('.help')) dismissHelp();
 });
-async function api(path, data) {
-  const res = await fetch('/api/' + path, {
-    method: data === undefined ? 'GET' : 'POST',
-    headers: { 'x-orbit-admin': key || '', 'Content-Type': 'application/json', 'x-orbit-locale': t.locale },
-    body: JSON.stringify(data),
-    redirect: 'error',
-  });
-  if (res.status === 401) throw new Error(t('reopenConsole'));
-  const result = await res.json();
-  if (!res.ok) throw new Error(result.error || res.statusText);
-  return result;
+function api(path, data) {
+  return platform.api(path, data, t.locale, state?.projectId);
 }
 function dialog(title, ...nodes) {
   dismissHelp();
@@ -169,9 +146,10 @@ function stopOrbit() {
       clearInterval(poll);
       clearTimeout(toastTimer);
       serial++;
-      sessionStorage.removeItem('orbit');
+      platform.tabs?.removeItem('orbit');
       $('dialog').onclose = null;
       close();
+      if (platform.embedded) return platform.disconnect();
       document.body.replaceChildren(empty(t('cli.stopRequested')));
     },
     { subject: state.root, danger: true },
@@ -179,12 +157,42 @@ function stopOrbit() {
 }
 $('close').onclick = close;
 $('dialog').onclose = () => $('detail').replaceChildren();
+function copySelection(value) {
+  // The Antigravity iframe may not have clipboard-write permission. Keep
+  // this synchronous with the click and inside the active modal, if any.
+  const previous = document.activeElement;
+  const field = el('textarea', 'copy-buffer');
+  field.readOnly = true;
+  field.value = value;
+  ($('dialog').open ? $('dialog') : document.body).append(field);
+  try {
+    field.focus({ preventScroll: true });
+    field.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    previous?.focus({ preventScroll: true });
+  }
+}
 function copy(text, title = t('copy')) {
   return button(
     title,
     async () => {
-      await navigator.clipboard.writeText(text);
-      toast(t('copied'));
+      const value = typeof text === 'function' ? text() : text;
+      if (platform.embedded && copySelection(value)) return toast(t('copied'));
+      try {
+        await navigator.clipboard.writeText(value);
+        toast(t('copied'));
+      } catch {
+        if (!platform.embedded && copySelection(value)) return toast(t('copied'));
+        const field = el('textarea');
+        field.readOnly = true;
+        field.value = value;
+        dialog(t('copy'), hint(t('manualCopy')), field);
+        field.select();
+      }
     },
     'outline',
     'copy',
@@ -195,7 +203,7 @@ function go(next, id) {
   if (next !== tab) $('toast').hidden = true;
   scroll[tab] = $('content').scrollTop;
   tab = next;
-  sessionStorage.setItem('tab', tab);
+  platform.tabs?.setItem('tab', tab);
   if (id) selected[tab] = id;
   return render(true);
 }
@@ -278,11 +286,17 @@ function dashboard() {
       row(
         explain('Orbit MCP', mcpHint),
         '',
-        state.stdio ? pill('stdio') : connectionStatus(state.connection),
+        state.stdio ? pill('stdio') : connectionStatus(state),
         button(t('connectAction'), () => go('connect'), 'outline', 'connect'),
       ),
     ),
-    !state.readOnly && p.reason && el('small', 'warn', t.message(p.reason)),
+    p.reason && el('small', 'warn', t.message(p.reason)),
+    state.native &&
+      row(
+        explain(t('panelActivity'), t('panelHistory')),
+        state.native,
+        button(t('chat'), () => go('chat'), 'outline', 'chat'),
+      ),
     el(
       'div',
       'summaries',
@@ -315,6 +329,7 @@ function reviewList(qa = false) {
       const box = stack(
         flex(el('h2', '', reviewTitle(r)), badge(r.status)),
         hint(`${dateTime(r.at)} · ${r.id} · ${t.session(r.session)}`),
+        r.status === 'pending' && hint(state.root),
       );
       if (r.error) box.append(el('p', 'danger', t.message(r.error)));
       if (r.detail && r.kind === 'job') {
@@ -353,9 +368,12 @@ function reviewList(qa = false) {
           await refresh(true);
         };
         const allow = button(t('approveOnce'), () => decide('approve'), 'primary', 'check');
-        allow.disabled = state.busy;
+        allow.disabled = state.busy || r.mode !== state.permissions.mode;
+        if (r.mode !== state.permissions.mode) box.append(el('small', 'warn', t('pendingMode')));
         box.append(
-          hint(r.kind === 'job' ? t('commandWarning') : t('approvalScope')),
+          hint(
+            t(r.kind === 'job' ? 'commandWarning' : r.kind === 'read' ? 'readWarning' : 'approvalScope'),
+          ),
           el(
             'div',
             'sticky flex',
@@ -409,7 +427,7 @@ function newCommand() {
     hint(`${state.shell} · ${state.root}`),
     field(t('field.command'), command),
     field(t('field.timeoutSec'), timeout),
-    hint(t(mode === 'review' ? 'reviewRequired' : 'turboHint')),
+    hint(t(mode === 'review' ? 'reviewRequired' : mode === 'sandbox' ? 'sandboxHint' : 'turboHint')),
     flex(run, button(t('cancel'), close)),
   );
   command.focus();
@@ -451,8 +469,10 @@ async function jobs() {
   return stack(
     row(
       t('localTaskPolicy') + modes[state.permissions.mode],
-      state.readOnly ? t('reason.readOnly') : `${state.shell} · ${state.root}`,
-      !state.readOnly && button(t('runCommand'), newCommand, 'primary', 'jobs'),
+      [state.shell, state.permissions.mode === 'sandbox' && state.sandbox, state.root]
+        .filter(Boolean)
+        .join(' · '),
+      button(t('runCommand'), newCommand, 'primary', 'jobs'),
     ),
     state.jobs.length > 0 && results,
   );
@@ -480,6 +500,9 @@ function connect() {
     const data = await api('auth/' + mode, {});
     dialog(
       t(mode === 'pair' ? 'pairingCode' : 'localToken'),
+      el('strong', '', state.root + ' · ' + modes[state.permissions.mode]),
+      hint(t('pair.service')),
+      hint(t('pair.write')),
       hint(t(mode === 'pair' ? 'pairHint' : 'tokenHint')),
       el('small', 'warn', t('keepPrivate') + dateTime(data.expiresAt * 1000)),
       pre(data.value),
@@ -487,9 +510,49 @@ function connect() {
     );
     await refresh();
   };
+  const panelEnabled = state.panel || state.panelRemembered || state.panelControl || state.panelPairing;
   const panel = async () => {
-    await api('panel', { session: state.panel ? null : session });
-    await refresh(true);
+    const change = async () => {
+      await api('panel', { session: panelEnabled ? null : session });
+      close();
+      await refresh(true);
+    };
+    if (!panelEnabled) return change();
+    confirmAction(t('panelDisable'), t('panelDisconnectWarning'), change, {
+      subject: state.root,
+      action: t('panelDisable'),
+      danger: true,
+    });
+  };
+  const authorizePanel = async () => {
+    const { until } = await api('panel', { offer: true });
+    const code = el('input');
+    code.inputMode = 'numeric';
+    code.autocomplete = 'off';
+    code.maxLength = 8;
+    const abort = () => api('panel', { cancel: true }).then(() => refresh(true));
+    const cleanup = () => void abort().catch(error);
+    const accept = button(
+      t('panelAuthorize'),
+      async () => {
+        const result = await api('panel', { code: code.value.trim() });
+        if (!result.linked) throw Error(t('panelWrongCode'));
+        $('dialog').removeEventListener('close', cleanup);
+        close();
+        await refresh(true);
+      },
+      'primary',
+    );
+    dialog(
+      t('panelAuthorize'),
+      el('strong', '', state.root),
+      hint(t('panelRisk')),
+      field(t('panelEnter'), code),
+      hint(t('expires') + time(until)),
+      flex(accept, button(t('cancel'), close)),
+    );
+    $('dialog').addEventListener('close', cleanup, { once: true });
+    code.focus();
   };
   const revoke = () =>
     confirmAction(
@@ -521,18 +584,27 @@ function connect() {
         ),
       !state.stdio && oauthSwitch(),
       !state.stdio &&
-        (state.remote
-          ? row(explain(oauthTitle, t('pairHint')), el('span', 'warn', t('proxyWarning')), pair)
-          : section(
-              'oauth-details',
-              oauthTitle,
-              [el('small', 'warn', t('startup.loopback')), flex(pair)],
-              pill(t('needsHttps')),
-            )),
+        (state.remote && state.funnel?.active === false
+          ? row(oauthTitle, '', pill(t('startup.funnelOffline'), 'waiting'))
+          : state.remote
+            ? row(explain(oauthTitle, t('pairHint')), el('span', 'warn', t('proxyWarning')), pair)
+            : section(
+                'oauth-details',
+                oauthTitle,
+                [el('small', 'warn', t('startup.loopback')), flex(pair)],
+                pill(t('needsHttps')),
+              )),
       row(
-        explain(t('readOnlyPanel'), t('panelPrivacy')),
-        state.panel ? t.session(state.panel) : '',
-        button(t(state.panel ? 'panelDisable' : 'panelEnable'), panel, 'outline'),
+        explain('Orbit · Antigravity', t('panelPrivacy')),
+        stack(
+          state.panelControl && hint(t('panelLinked')),
+          state.panel
+            ? hint(t('readOnlyPanel') + ' · ' + t.session(state.panel))
+            : state.panelRemembered && hint(t('panelRemembered')),
+        ),
+        !platform.embedded && button(t('panelAuthorize'), authorizePanel, 'outline'),
+        !platform.embedded && !panelEnabled && button(t('panelEnable'), panel, 'outline'),
+        panelEnabled && button(t('panelDisable'), panel, 'outline danger'),
       ),
     ),
     controlGroup(
@@ -548,7 +620,7 @@ function connect() {
           row(
             t.sessionLabel(s),
             ['console', 'stdio'].includes(s.id) ? '' : s.id,
-            pill(state.readOnly ? t('readOnly') : modes[state.permissions.mode]),
+            pill(modes[state.permissions.mode]),
           ),
         ),
       ]),
@@ -585,17 +657,28 @@ const views = {
       await api('checkpoints'),
       (c) => label(reviewTitle(c), t.value('status', c.status)),
       (c) => {
+        const expectedMode = state.permissions.mode;
+        const restore = async () => {
+          const result = await api('checkpoints/' + c.id, { expectedMode });
+          close();
+          await refresh();
+          go('reviews', result.id);
+        };
+        const automatic = expectedMode !== 'review';
         const request = button(
-          t('requestRestore'),
-          async () => {
-            const result = await api('checkpoints/' + c.id, {});
-            await refresh();
-            go('reviews', result.id);
-          },
+          t(automatic ? 'restoreNow' : 'requestRestore'),
+          automatic
+            ? () =>
+                confirmAction(t('restoreNow'), t('restoreWarning'), restore, {
+                  subject: [state.root, ...c.files].join(' · '),
+                  action: t('restoreNow'),
+                  danger: true,
+                })
+            : restore,
           'outline',
           'history',
         );
-        request.disabled = c.status !== 'applied' || state.readOnly;
+        request.disabled = c.status !== 'applied';
         return stack(
           el('h2', '', reviewTitle(c)),
           hint(dateTime(c.at) + ' · ' + c.id),
@@ -652,6 +735,87 @@ async function render(reset = false) {
   $('content').replaceChildren(view);
   $('content').scrollTop = top;
 }
+async function workspacePicker() {
+  if (!state) return;
+  const {
+    projectId,
+    root,
+    permissions: { mode: expectedMode },
+  } = state;
+  const items = stack(hint(t('checking')));
+  const active = () => items.isConnected && $('dialog').open && state?.projectId === projectId;
+  const folder = el('input');
+  folder.autocomplete = 'off';
+  folder.required = true;
+  const confirmFolder = (choice) => {
+    const { root: path, selection, projectId: target } = choice;
+    const mode = choice.expectedMode || expectedMode;
+    const tips = { review: 'reviewRequired', sandbox: 'sandboxHint', turbo: 'turboHint' };
+    confirmAction(
+      t('openWorkspace'),
+      t(platform.embedded ? 'openPanelWorkspaceWarning' : 'openWorkspaceWarning', {
+        mode: modes[mode],
+        effect: t(tips[mode]),
+        count: state.connection.authorized,
+      }),
+      async () => {
+        await platform.switchWorkspace({
+          projectId: target,
+          expectedMode: mode,
+          source: projectId,
+          ...(platform.embedded ? { selection } : { root: path }),
+        });
+        if (!platform.embedded) await refresh(true);
+      },
+      { subject: path, action: t(platform.embedded ? 'grantWorkspace' : 'openWorkspace') },
+    );
+  };
+  const open = button(
+    t(platform.embedded ? 'pickFolder' : 'openWorkspace'),
+    async () => {
+      $('problem')?.remove();
+      if (platform.embedded) {
+        const choice = await platform.pickFolder(active);
+        if (choice && active()) confirmFolder(choice);
+        return;
+      }
+      if (!folder.reportValidity()) return;
+      const path = folder.value.trim().replace(/^"|"$/g, '');
+      const choice = await api('workspaces/pick', { root: path });
+      if (active()) confirmFolder(choice);
+    },
+    'primary',
+  );
+  dialog(
+    t('switchWorkspace'),
+    flex(
+      pill(t('workspace')),
+      help(t('switchWorkspace'), t(platform.embedded ? 'switchPanelHint' : 'switchHint')),
+      el('strong', '', root),
+    ),
+    !platform.embedded && items,
+    !platform.embedded && field(t('workspacePath'), folder),
+    flex(open, button(t('cancel'), close)),
+    platform.embedded && items,
+  );
+  try {
+    const choices = await api('workspaces');
+    if (!active()) return;
+    items.replaceChildren(
+      ...choices.map((item) =>
+        button(
+          label(item.root.split(/[\\/]/).at(-1), item.root),
+          () => confirmFolder(item),
+          'outline workspace-choice',
+          'app',
+        ),
+      ),
+    );
+    items.hidden = !choices.length;
+  } catch (e) {
+    if (items.isConnected) error(e);
+  }
+}
 function chrome() {
   const p = ctx.permissions;
   $('project').textContent = state.root.split(/[\\/]/).at(-1);
@@ -695,15 +859,21 @@ async function refresh(force = false) {
   const n = ++serial;
   try {
     const next = await api('state');
-    if (n !== serial) return;
+    if (n !== serial || !next) return;
+    if (state && next.projectId !== state.projectId) {
+      resetConsole();
+      force = true;
+    }
     if ((!state || (next.locale && next.locale !== t.locale)) && !$('dialog').open) {
       setLocale(next.locale || t.locale);
-      if (next.locale) localStorage.setItem('lang', t.locale);
-      buildNavigation(next.readOnly);
+      if (next.locale) platform.preferences?.setItem('lang', t.locale);
+      buildNavigation();
       force = true;
     }
     if (next.permissions.mode !== state?.permissions.mode) force = true;
     const historyChanged = next.historyRevision !== state?.historyRevision;
+    // Defer a new selection while a handoff or source dialog is being reviewed.
+    if (historyChanged && tab === 'chat' && $('dialog').open) next.historyRevision = state?.historyRevision;
     const changed = !state || JSON.stringify(next) !== JSON.stringify(state);
     if (!next.sessions.some((s) => s.id === session)) session = 'console';
     state = next;
@@ -728,18 +898,18 @@ async function refresh(force = false) {
     }
     if ($('handoff-actions')) $('handoff-actions').dispatchEvent(new Event('sync'));
   } catch (e) {
-    if (n !== serial) return;
+    if (n !== serial || (platform.embedded && !state)) return;
     $('offline').textContent = t.message(e.message);
     $('offline').hidden = false;
     $('live').className = 'lost';
     $('live').textContent = t('offline');
   }
 }
-function buildNavigation(readOnly) {
+function buildNavigation() {
   lastMenu = null;
   document.title = 'Orbit · ' + t('workbench');
-  const access = t(readOnly ? 'readOnly' : 'editsByReview');
-  $('access').replaceChildren(pill(access), help(access, t(readOnly ? 'readOnlyHint' : 'editsHint')));
+  $('switch-workspace').setAttribute('aria-label', t('switchWorkspace'));
+  $('switch-workspace').onclick = workspacePicker;
   $('close').setAttribute('aria-label', t('close'));
   $('nav').replaceChildren();
   $('toast').hidden = true;
@@ -754,6 +924,38 @@ function buildNavigation(readOnly) {
   }
 }
 // A new browser may not yet know the preference stored by another console.
-$('live').textContent = localStorage.getItem('lang') ? t('connecting') : '…';
-await refresh(true);
-const poll = setInterval(() => refresh(), 2400);
+$('live').textContent = platform.preferences?.getItem('lang') ? t('connecting') : '…';
+function resetConsole() {
+  ++serial;
+  ++generation;
+  close();
+  dismissHelp();
+  closeMenu?.(false);
+  lastMenu = state = undefined;
+  tab = 'home';
+  session = 'console';
+  for (const values of [selected, scroll]) for (const name in values) delete values[name];
+  resetConversations();
+  for (const id of [
+    'content',
+    'heading',
+    'nav',
+    'target',
+    'permissions',
+    'detail',
+    'dialogTitle',
+    'toast',
+    'project',
+    'folder',
+    'offline',
+  ]) {
+    $(id).replaceChildren();
+    $(id).removeAttribute('title');
+  }
+}
+let poll;
+if (platform.embedded) platform.start(refresh, resetConsole);
+else {
+  await refresh(true);
+  poll = setInterval(() => refresh(), 2400);
+}

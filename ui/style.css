@@ -216,7 +216,6 @@ select:focus-visible,
 }
 .explained,
 .help-wrap,
-#access,
 #target {
   display: inline-flex;
   align-items: center;
@@ -378,9 +377,20 @@ header {
 header img {
   flex: none;
 }
-#access {
-  flex-shrink: 0;
-  gap: 1px;
+#switch-workspace {
+  min-width: 0;
+  gap: 7px;
+  padding: 5px 8px;
+  color: var(--text);
+}
+#switch-workspace #project {
+  max-width: 65vw;
+}
+.workspace-choice {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 header b {
   font-size: 1.1rem;
@@ -587,6 +597,12 @@ main {
   border-left: 2px solid var(--edge);
   margin: 0 0 14px 4px;
   gap: 6px;
+}
+.copy-buffer {
+  position: fixed;
+  inset: 0 auto auto 0;
+  opacity: 0;
+  pointer-events: none;
 }
 .endpoint {
   display: grid;

@@ -18,14 +18,20 @@ import {
 } from './shared.js';
 
 export function choose(ctx, mode) {
+  const expectedMode = ctx.permissions.mode;
   const apply = async () => {
-    await ctx.api('permissions', { scope: 'global', mode });
+    await ctx.api('permissions', { scope: 'global', mode, expectedMode });
     ctx.close();
     await ctx.refresh(true);
   };
   if (mode === ctx.permissions.mode) return;
   if (mode === 'review') return apply();
-  ctx.confirm(t('enableTurbo'), t('turboWarning'), apply, { danger: true, action: t('enableTurbo') });
+  const sandbox = mode === 'sandbox';
+  const title = t(sandbox ? 'enableSandbox' : 'enableTurbo');
+  ctx.confirm(title, t(sandbox ? 'sandboxWarning' : 'turboWarning'), apply, {
+    danger: !sandbox,
+    action: title,
+  });
 }
 
 export function settings(ctx) {
@@ -57,7 +63,7 @@ export function settings(ctx) {
     ],
     document.documentElement.dataset.theme,
     (value) => {
-      localStorage.setItem('theme', value);
+      ctx.platform.preferences?.setItem('theme', value);
       document.documentElement.dataset.theme = value;
     },
   );
@@ -94,7 +100,6 @@ export function settings(ctx) {
               ),
             ),
           ),
-          hint(t('modeHint')),
           p.reason && el('small', 'warn', t.message(p.reason)),
         ],
         pill(modes[p.mode]),

@@ -1,0 +1,44 @@
+import { t } from './shared.js';
+
+const fragment = location.hash.slice(1);
+if (fragment) history.replaceState(null, '', location.pathname);
+let key = fragment || sessionStorage.getItem('orbit');
+if (fragment.startsWith('open=')) {
+  key = null;
+  try {
+    const res = await fetch('/console/session', {
+      method: 'POST',
+      headers: { 'x-orbit-ticket': fragment.slice(5) },
+      redirect: 'error',
+    });
+    if (res.ok) key = (await res.json()).key;
+  } catch {
+    /* Normal offline message below. */
+  }
+}
+if (key) sessionStorage.setItem('orbit', key);
+
+async function api(path, data, locale, projectId) {
+  const res = await fetch('/api/' + path, {
+    method: data === undefined ? 'GET' : 'POST',
+    headers: {
+      'x-orbit-admin': key || '',
+      'Content-Type': 'application/json',
+      'x-orbit-locale': locale || t.locale,
+      ...(projectId && path !== 'state' && { 'x-orbit-project': projectId }),
+    },
+    body: JSON.stringify(data),
+    redirect: 'error',
+  });
+  if (res.status === 401) throw new Error(t('reopenConsole'));
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error || res.statusText);
+  return result;
+}
+
+async function switchWorkspace(input) {
+  const result = await api('workspaces', input, t.locale, input.source);
+  if (result.projectId !== input.projectId) throw Error(t('reopenConsole'));
+}
+
+export const platform = { api, switchWorkspace, tabs: sessionStorage, preferences: localStorage };
