@@ -72,8 +72,6 @@ export async function planWorktree(w, params) {
       readOnly: true,
       allowPush: false,
       ignore: cfg.ignore,
-      commands: cfg.commands,
-      workflows: cfg.workflows,
     },
   };
 }

@@ -2,8 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { ensure, inside } from './common.mjs';
 
-// No user supplied shell, flags or host capability hints. A failed probe is never a license
-// to retry a sandboxed command as the local user.
+// Isolation is independent of approval. Never retry a sandboxed command on the host.
 const binary = '/usr/bin/bwrap';
 const system = ['/usr', '/bin', '/lib', '/lib64'];
 export class TerminalSandbox {

@@ -28,8 +28,7 @@ test('language packs have matching keys and placeholders; protocol and user data
     '中文/file.txt 有更新的改动，不会覆盖。',
   );
   assert.equal(zh('importTitle', { path: '$&{id}' }), '导入 $&{id}');
-  assert.equal(english.description('运行演示单元测试'), en['recipe.demoTest']);
-  assert.equal(zh.description('My custom preview'), 'My custom preview');
+  assert.equal(zh.details({ command: 'review' }).命令, 'review');
   assert.deepEqual(
     zh.details({
       status: 'pending',
@@ -40,7 +39,7 @@ test('language packs have matching keys and placeholders; protocol and user data
     }),
     {
       状态: '待审批',
-      模式: '逐次审批',
+      模式: '审批模式',
       名称: 'review',
       参数: ['--mode', 'auto'],
       文本: 'Local review',
@@ -55,7 +54,7 @@ test('language is a local console preference; rejected writes cannot change it o
   const headers = { 'x-orbit-admin': service.key, 'Content-Type': 'application/json' };
   const save = (locale, origin = cfg.admin, auth = headers) =>
     fetch(origin + '/api/preferences', { method: 'POST', headers: auth, body: JSON.stringify({ locale }) });
-  const before = w.permissions.resolve('console');
+  const before = w.permissions.resolve();
   assert.equal((await save('en', cfg.admin, {})).status, 401);
   assert.equal((await save('en', cfg.issuer, {})).status, 404);
   assert.equal(preferredLocale(storage), null);
@@ -66,7 +65,7 @@ test('language is a local console preference; rejected writes cannot change it o
   assert.equal(preferredLocale(storage), 'en');
   assert.equal((await (await fetch(cfg.admin + '/api/state', { headers })).json()).locale, 'en');
   assert.equal(fs.existsSync(path.join(root, 'preferences.json')), false);
-  assert.deepEqual(w.permissions.resolve('console'), before);
+  assert.deepEqual(w.permissions.resolve(), before);
   assert.equal((await save('zh-CN')).status, 200);
   assert.equal(preferredLocale(storage), 'zh-CN');
 });
@@ -112,22 +111,19 @@ test('localized handoff previews bind exactly the reviewed Markdown while preser
 
 test('only Orbit task headers change language, including when program output looks like an Orbit header', async (t) => {
   const raw = 'review · global · Local review';
-  const { w } = await fixture(t, {
-    commands: {
-      sample: { executable: process.execPath, args: ['-e', `console.log(${JSON.stringify(raw)})`] },
-    },
-  });
-  const review = w.run('sample');
+  const { w, write } = await fixture(t);
+  write('sample.mjs', `console.log(${JSON.stringify(raw)})`);
+  const review = w.run({ command: 'node sample.mjs' });
   await w.decide(review.id, true);
   const { jobId } = (await w.review(review.id)).result;
   const original = await w.jobs.logs(jobId, 5);
   assert.equal(original.status, 'passed');
   assert.equal(original.log.split(raw).length, 3);
   const zh = await w.jobs.logs(jobId, 0, 'zh-CN');
-  assert.match(zh.log, /逐次审批 · 全局设置 · 本机审批/);
+  assert.match(zh.log, /审批模式 · 全局设置 · 本机审批/);
   assert.equal(zh.log.split(raw).length, 2);
   const english = await w.jobs.logs(jobId, 0, 'en');
-  assert.match(english.log, /Request Review · Global · Local review/);
+  assert.match(english.log, /Approval mode · Global · Local review/);
   assert.equal((await w.jobs.logs(jobId)).log, original.log);
   assert.match(w.state('zh-CN').reviews[0].output, /任务标识/);
   assert.match(w.state('en').reviews[0].output, /Task ID/);

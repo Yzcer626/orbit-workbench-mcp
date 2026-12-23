@@ -24,8 +24,7 @@ function paint(data) {
   }
   const prompt = hint(t('panelHint'));
   const pending = data.reviews.filter((r) => r.status === 'pending').length;
-  const show = (key) =>
-    (prompt.textContent = `${modes[key || data.permissions.defaultMode] || t('settings')} · ${t('panelConfirm')}`);
+  const show = (key) => (prompt.textContent = `${modes[key]} · ${t('panelConfirm')}`);
   const rows = (title, items) =>
     group(
       title,
@@ -65,7 +64,7 @@ function paint(data) {
       rows(t('history'), data.checkpoints),
     ),
   );
-  closeMenu = permissionMenu(root, data.permissions, show, () => show('settings'));
+  closeMenu = permissionMenu(root, data.permissions, show);
 }
 function theme(context) {
   if (context?.theme) document.documentElement.dataset.theme = context.theme;

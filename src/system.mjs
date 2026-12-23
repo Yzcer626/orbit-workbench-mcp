@@ -6,6 +6,7 @@ import { load, save, ensure, hash, lockWorkspace } from './common.mjs';
 import { base, home, init, configure } from './config.mjs';
 import { readEndpoint } from './endpoint.mjs';
 import { TerminalSandbox } from './sandbox.mjs';
+import { globalMode } from './permissions.mjs';
 import { installed, pinProfile } from './startup.mjs';
 import { sourceRoots } from './transcripts.mjs';
 import { launch } from './browser.mjs';
@@ -85,7 +86,9 @@ export async function diagnostics(cfg) {
     ports,
     browser,
     antigravity: installed(),
-    sandbox: new TerminalSandbox(cfg).probe() ? 'Verified' : 'Unavailable · Auto disabled',
+    commandMode: globalMode(cfg.storage),
+    sandbox:
+      cfg.sandbox === 'none' ? 'None' : new TerminalSandbox(cfg).probe() ? 'Verified' : 'Unavailable',
     metadata,
     dependencies: Object.fromEntries(
       Object.keys(load(path.join(base, 'package.json')).dependencies).map((d) => [
@@ -96,10 +99,6 @@ export async function diagnostics(cfg) {
     sourceDirectories: Object.fromEntries(
       Object.entries(sourceRoots).map(([host, dir]) => [host, fs.existsSync(dir)]),
     ),
-    recipes: Object.keys(cfg.commands).map((name) => ({
-      name,
-      available: fs.existsSync(cfg.commands[name].executable),
-    })),
   };
 }
 export async function setup(target) {
@@ -116,22 +115,9 @@ export async function setup(target) {
     console.log(`Orbit · ${raw.root}\n${file}`);
     if (process.platform === 'linux')
       raw.sandbox = await ask(t('sandbox') + ' · none / bubblewrap', raw.sandbox || 'none');
-    const sandbox = new TerminalSandbox(raw).probe();
-    console.log(t('sandbox') + ':', sandbox ? t('verified') : t('diagnostic.Unavailable · Auto disabled'));
-    const names = Object.keys(raw.commands);
-    for (const key of names)
-      console.log(`${key} · ${t.description(raw.commands[key].description) || t('cli.preset')}`);
-    const enabled = (await ask(t('cli.keepPresets'), names.join(','))).split(',').map((s) => s.trim());
-    for (const name of names) if (!enabled.includes(name)) delete raw.commands[name];
-    for (const [name, steps] of Object.entries(raw.workflows)) {
-      raw.workflows[name] = steps.filter((s) => enabled.includes(s));
-      if (!raw.workflows[name].length) delete raw.workflows[name];
-    }
-    const mode = await ask(
-      `${t('cli.projectMode')} · inherit / review${sandbox ? ' / auto' : ''} / turbo`,
-      'review',
-    );
-    ensure(['inherit', 'review', 'turbo', ...(sandbox ? ['auto'] : [])].includes(mode), 'Invalid mode');
+    delete raw.commands;
+    delete raw.workflows;
+    console.log(t('preset.global') + ': ' + t.value('mode', globalMode(home)));
     raw.readOnly = (await ask(t('cli.write'), 'no')) !== 'YES';
     raw.allowPush = false;
     const origin = await ask(t('cli.origin'), raw.publicOrigin || (raw.funnel === false ? '-' : 'auto'));
@@ -150,9 +136,7 @@ export async function setup(target) {
     raw.adminPort = Number(await ask(t('consolePort'), String(raw.adminPort)));
     raw.mcpPort = Number(await ask(t('mcpPort'), String(raw.mcpPort)));
     const cfg = configure(raw, home, file);
-    const project = path.join(cfg.state, 'permissions.json');
     if ((await ask(t('cli.save'), 'no')) === 'YES') {
-      save(project, { ...load(project, {}), mode: mode === 'inherit' ? null : mode, trust: {} });
       save(file, raw);
       if ((await ask(t('cli.pin'), 'no')) === 'YES') pinProfile(cfg, true);
       console.log(t('cli.saved'));

@@ -6,6 +6,7 @@ import {
   tool,
   stack,
   flex,
+  field,
   hint,
   help,
   explain,
@@ -97,7 +98,7 @@ const ctx = {
     return session;
   },
   get permissions() {
-    return state.sessions.find((s) => s.id === session)?.permissions;
+    return state.permissions;
   },
   get handoffs() {
     return state.handoffs;
@@ -258,7 +259,7 @@ function diff(text) {
 function dashboard() {
   const p = ctx.permissions,
     open = state.reviews.filter((r) => r.status === 'pending'),
-    jobs = state.jobs.filter((j) => ['running', 'waiting'].includes(j.status));
+    jobs = state.jobs.filter((j) => j.status === 'running');
   const summary = (tab, title, count, id) =>
     button(
       [el('strong', 'grow', title), pill(count, count ? 'pending' : '')],
@@ -316,13 +317,20 @@ function reviewList(qa = false) {
         hint(`${dateTime(r.at)} · ${r.id} · ${t.session(r.session)}`),
       );
       if (r.error) box.append(el('p', 'danger', t.message(r.error)));
-      if (r.detail)
+      if (r.detail && r.kind === 'job') {
+        const { command, ...details } = JSON.parse(r.detail);
+        box.append(el('pre', 'command-line', command), pre(t.details(details)));
+      } else if (r.detail)
         box.append(
           ['edit', 'restore'].includes(r.kind)
             ? diff(r.detail)
             : pre(t.details(parseOutput(r.detail) ?? r.detail)),
         );
-      if (r.verify) box.append(hint(t('verifyAfterEdit', { command: r.verify })));
+      if (r.verifyCommand)
+        box.append(
+          hint(t('verifyAfterEdit', { mode: modes[state.permissions.mode] })),
+          el('pre', 'command-line', r.verifyCommand),
+        );
       if (r.verification) box.append(flex(t('verificationWritten'), badge(r.verification)));
       if (r.verificationError)
         box.append(el('p', 'warn', t('verificationFailure'), ': ', t.message(r.verificationError)));
@@ -347,7 +355,7 @@ function reviewList(qa = false) {
         const allow = button(t('approveOnce'), () => decide('approve'), 'primary', 'check');
         allow.disabled = state.busy;
         box.append(
-          hint(['job', 'step'].includes(r.kind) ? t('commandWarning') : t('approvalScope')),
+          hint(r.kind === 'job' ? t('commandWarning') : t('approvalScope')),
           el(
             'div',
             'sticky flex',
@@ -368,31 +376,58 @@ function parseOutput(text) {
     return null;
   }
 }
+function newCommand() {
+  const command = el('input');
+  command.maxLength = 8000;
+  command.autocomplete = 'off';
+  command.spellcheck = false;
+  const timeout = el('input');
+  Object.assign(timeout, { type: 'number', min: 1, max: 14400, value: 180, required: true });
+  const mode = state.permissions.mode;
+  const run = button(
+    t(mode === 'review' ? 'submitForReview' : 'run'),
+    async () => {
+      if (!timeout.reportValidity()) return;
+      const result = await api('jobs', {
+        command: command.value,
+        timeoutSec: timeout.valueAsNumber,
+        expectedMode: mode,
+      });
+      close();
+      await refresh();
+      const jobId = result.result?.jobId;
+      await go(jobId ? 'jobs' : 'reviews', jobId || result.id);
+    },
+    'primary',
+  );
+  run.disabled = true;
+  command.oninput = () => {
+    run.disabled = !command.value.trim();
+  };
+  dialog(
+    t('runCommand'),
+    hint(`${state.shell} · ${state.root}`),
+    field(t('field.command'), command),
+    field(t('field.timeoutSec'), timeout),
+    hint(t(mode === 'review' ? 'reviewRequired' : 'turboHint')),
+    flex(run, button(t('cancel'), close)),
+  );
+  command.focus();
+}
 async function jobs() {
-  const recipes = state.recipes.map((r) => {
-    const b = button(
-      t('run'),
-      async () => {
-        const result = await api('recipes/' + r.name, {});
-        await refresh();
-        go(result.result?.jobId ? 'jobs' : 'reviews', result.result?.jobId || result.id);
-      },
-      'outline',
-    );
-    b.disabled = state.readOnly;
-    return row(r.name, r.steps?.join(' → ') || t.description(r.description), b);
-  });
   const results = await master(
     state.jobs,
-    (j) => label(j.name, `${t.value('status', j.status)} · ${j.step}/${j.steps} · ${j.code ?? '–'}`),
+    (j) =>
+      label(
+        j.command.length > 100 ? j.command.slice(0, 100) + '…' : j.command,
+        `${t.value('status', j.status)} · ${j.code ?? '–'}`,
+      ),
     async (j) => {
       const data = await api('jobs/' + j.id);
       const logs = pre(data.log || '…');
       if (data.status === 'running') logs.dataset.job = data.id;
       const actions = flex(badge(data.status), copy(data.log));
-      if (data.reviewId)
-        actions.append(button(t('reviewStep'), () => go('reviews', data.reviewId), 'outline'));
-      if (['running', 'waiting'].includes(data.status))
+      if (data.status === 'running')
         actions.append(
           button(
             t('stop'),
@@ -406,21 +441,18 @@ async function jobs() {
       const end = data.ended ? Date.parse(data.ended) : Date.now();
       const duration = t('seconds', { count: ((end - Date.parse(data.at)) / 1000).toFixed(1) });
       return stack(
-        el('h2', '', data.name),
+        pre(j.command),
         actions,
-        hint(
-          `${data.step}/${data.steps} · ${duration} · ${t('exitCode')} ${data.code ?? '–'} · ${data.id}`,
-        ),
+        hint(`${duration} · ${t('exitCode')} ${data.code ?? '–'} · ${data.id}`),
         logs,
       );
     },
   );
   return stack(
-    hint(t('localTaskPolicy') + modes[state.sessions[0].permissions.mode]),
-    group(
-      t('runPreset'),
-      recipes.length ? recipes : empty(t('noPresets')),
-      !state.jobs.length || !selected.jobs,
+    row(
+      t('localTaskPolicy') + modes[state.permissions.mode],
+      state.readOnly ? t('reason.readOnly') : `${state.shell} · ${state.root}`,
+      !state.readOnly && button(t('runCommand'), newCommand, 'primary', 'jobs'),
     ),
     state.jobs.length > 0 && results,
   );
@@ -516,7 +548,7 @@ function connect() {
           row(
             t.sessionLabel(s),
             ['console', 'stdio'].includes(s.id) ? '' : s.id,
-            pill(modes[s.permissions.mode]),
+            pill(state.readOnly ? t('readOnly') : modes[state.permissions.mode]),
           ),
         ),
       ]),
@@ -527,7 +559,7 @@ function activityTitle(a) {
   const action = t.value('status', t.value('event', a.event));
   let subject = t.value('kind', a.kind);
   if (a.event === 'settings') subject = t.value('scope', a.kind);
-  // Job starts and exits use the user's recipe name, not a review kind.
+  // Job starts and exits use a command label, not a review kind.
   if (a.event === 'launch' || a.code !== undefined) subject = a.kind;
   return subject + ' · ' + action;
 }
@@ -656,20 +688,7 @@ function chrome() {
   selector.title = t('sessionTarget');
   selector.setAttribute('aria-label', selector.title);
   $('target').replaceChildren(selector, help(t('sessionTarget'), t('sessionHint')));
-  closeMenu = permissionMenu(
-    $('permissions'),
-    p,
-    (key) => choose(ctx, 'session', key),
-    async () => {
-      await go('settings');
-      const exceptions = $('exceptions');
-      if (exceptions) {
-        exceptions.open = true;
-        exceptions.querySelector('summary').focus();
-        exceptions.scrollIntoView();
-      }
-    },
-  );
+  closeMenu = permissionMenu($('permissions'), p, (key) => choose(ctx, key));
   if (restore) $('permissions').querySelector('button').focus();
 }
 async function refresh(force = false) {
@@ -683,6 +702,7 @@ async function refresh(force = false) {
       buildNavigation(next.readOnly);
       force = true;
     }
+    if (next.permissions.mode !== state?.permissions.mode) force = true;
     const historyChanged = next.historyRevision !== state?.historyRevision;
     const changed = !state || JSON.stringify(next) !== JSON.stringify(state);
     if (!next.sessions.some((s) => s.id === session)) session = 'console';

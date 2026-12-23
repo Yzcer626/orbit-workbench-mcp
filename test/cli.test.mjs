@@ -68,6 +68,8 @@ test('both launchers reuse one automatic public URL and stop their own proxy on 
   const { storage, folder } = await fixture(t);
   const root = path.join(folder, '项目 with spaces');
   fs.mkdirSync(root);
+  const pkg = { scripts: { test: 'node --version', preview: 'node example.js' } };
+  save(path.join(root, 'package.json'), pkg);
   const blocker = net.createServer();
   blocker.listen(4317, '127.0.0.1');
   try {
@@ -116,6 +118,8 @@ test('both launchers reuse one automatic public URL and stop their own proxy on 
     const cfg = load(file);
     assert.equal(cfg.root, root);
     assert.equal(cfg.readOnly, true);
+    assert.equal(cfg.commands, undefined);
+    assert.equal(cfg.workflows, undefined);
     assert.equal(cfg.publicOrigin, 'https://orbit.test.ts.net');
     assert.equal(cfg.funnel, true);
     assert.match(first.endpoint, /^https:\/\/orbit\.test\.ts\.net\/[\w-]{32}\/mcp$/);
@@ -134,7 +138,8 @@ test('both launchers reuse one automatic public URL and stop their own proxy on 
     ]);
     process.kill(pid, 0);
     assert.deepEqual(load(file), cfg);
-    assert.deepEqual(fs.readdirSync(root), []);
+    assert.deepEqual(fs.readdirSync(root), ['package.json']);
+    assert.deepEqual(load(path.join(root, 'package.json')), pkg);
     await run(process.execPath, ['src/cli.mjs', 'stop', root], options);
     assert.equal((await exited)[0], 0);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
@@ -185,6 +190,8 @@ test('isolated Gemini demo defaults to read only, doctor and panel builder expos
   const config = load(file);
   assert.equal(config.publicOrigin, '');
   assert.equal(config.readOnly, true);
+  assert.equal(config.commands, undefined);
+  assert.equal(config.workflows, undefined);
   assert.equal(config.allowPush, false);
   save(file, { ...config, adminPort: cfg.adminPort, mcpPort: cfg.mcpPort, funnel: false });
   const child = spawn(process.execPath, ['scripts/bootstrap.mjs', 'browser', '--headless'], {

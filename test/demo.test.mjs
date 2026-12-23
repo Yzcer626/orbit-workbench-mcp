@@ -10,7 +10,6 @@ import { launch } from '../src/browser.mjs';
 import { serve } from '../src/http.mjs';
 import { pause } from '../src/common.mjs';
 const browser = { skip: process.env.ORBIT_BROWSER_TEST !== '1' };
-const recipe = (...args) => ({ executable: process.execPath, args });
 
 test(
   'counter demo copy: deny → edit three files → verify → preview → browser assertion → stop → restore',
@@ -19,8 +18,6 @@ test(
     const portNumber = await port(),
       origin = `http://127.0.0.1:${portNumber}`;
     const { w, ws, root, write } = await fixture(t, {
-      commands: { test: recipe('--test', 'counter.test.mjs'), preview: recipe('preview.mjs') },
-      workflows: { verify: ['test'] },
       browserOrigins: [origin],
     });
     fs.cpSync(path.join(base, 'demo'), root, { recursive: true });
@@ -64,7 +61,7 @@ test(
         .replace('加一', '加二')
         .replace('next(1), 2', 'next(1), 3'),
     }));
-    const batch = { title: 'Counter +2', operations, verify: 'verify' };
+    const batch = { title: 'Counter +2', operations, verifyCommand: 'node --test counter.test.mjs' };
     await decide((await call('propose_changes', batch)).id, 'deny');
     assert.equal(w.jobs.list().length, 0);
     const result = await decide((await call('propose_changes', batch)).id);
@@ -73,7 +70,9 @@ test(
     const verified = await decide(result.verificationReviewId);
     const logs = await call('job_logs', { id: verified.jobId, waitSeconds: 8 });
     assert.equal(logs.code, 0, logs.log);
-    const { jobId: id } = await decide((await call('job_start', { name: 'preview' })).id);
+    const { jobId: id } = await decide(
+      (await call('job_start', { command: 'node preview.mjs', timeoutSec: 3600 })).id,
+    );
     for (let i = 0; i < 60 && !w.jobs.get(id).log.includes('Preview:'); i++) await pause(30);
     const qa = await call('browser_test', {
       url: origin,
@@ -100,21 +99,15 @@ test(
   },
 );
 
-test('real console: keyboard, temporary override, fork and responsive navigation', browser, async (t) => {
-  const { w, cfg, folder } = await fixture(t, { commands: { verify: recipe('--version') } });
+test('real console: keyboard, global modes, fork and responsive navigation', browser, async (t) => {
+  const { w, cfg, folder } = await fixture(t);
   const file = path.join(folder, 'transcript.jsonl');
   fs.writeFileSync(
     file,
     '{"role":"user","content":"hello"}\n{"role":"assistant","content":"public reply"}\n',
   );
   w.history.connect({ path: file, host: 'app', projectId: cfg.projectId });
-  w.updatePolicy({
-    session: 'console',
-    scope: 'project',
-    mode: 'turbo',
-    confirm: w.permissions.scope().digest,
-    commands: ['verify'],
-  });
+  w.updatePolicy({ scope: 'global', mode: 'turbo' });
   const service = await serve(w);
   t.after(() => service.close());
   const b = await launch('auto');
@@ -130,8 +123,8 @@ test('real console: keyboard, temporary override, fork and responsive navigation
     const menu = page.getByRole('menu');
     await menu.waitFor();
     assert.equal(await page.getByRole('menuitemradio').count(), 2);
-    assert.match(await menu.textContent(), /自动模式需要终端沙箱/);
-    assert.match(await page.locator('[aria-checked=true]').textContent(), /来自设置/);
+    assert.match(await menu.textContent(), /全局权限预设/);
+    assert.match(await page.locator('[aria-checked=true]').textContent(), /极速模式/);
     if (process.env.ORBIT_VISUAL_TEST === '1') {
       await page.evaluate(() => {
         document.getElementById('folder').textContent = 'D:\\Projects\\Counter';
@@ -142,19 +135,19 @@ test('real console: keyboard, temporary override, fork and responsive navigation
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('Enter');
     await page.waitForFunction(
-      () => document.querySelector('#permissions>button')?.textContent === '逐次审批',
+      () => document.querySelector('#permissions>button')?.textContent === '审批模式',
     );
     await trigger.click();
-    assert.match(await menu.textContent(), /本次会话/);
-    assert.doesNotMatch(await page.locator('[aria-checked=true]').textContent(), /来自设置/);
+    assert.match(await menu.textContent(), /全局权限预设/);
+    assert.match(await page.locator('[aria-checked=true]').textContent(), /审批模式/);
     await page.keyboard.press('Escape');
     assert.ok(await trigger.evaluate((n) => document.activeElement === n));
     await trigger.click();
     await menu.getByRole('menuitemradio', { name: /极速/ }).click();
     await page.locator('dialog').waitFor();
-    await page.locator('dialog small.warn').filter({ hasText: '沙箱外' }).waitFor();
+    await page.locator('dialog small').filter({ hasText: '所有可写项目' }).waitFor();
     await page.keyboard.press('Escape');
-    assert.equal(w.permissions.resolve('console').mode, 'review');
+    assert.equal(w.permissions.resolve().mode, 'review');
     await page.locator('[data-tab=chat]').click();
     await page.getByText('public reply').first().waitFor();
     await page.getByRole('button', { name: '创建会话分支', exact: true }).last().click();
@@ -195,7 +188,7 @@ test('real console: keyboard, temporary override, fork and responsive navigation
           else
             assert.doesNotMatch(
               text,
-              /Local Permissions|Request Review|From settings|Fork Conversation|Forked from|Continue in Gemini Web|Browser QA|Local Console|Loopback|Language|This Conversation|Turbo|\b(?:user|assistant|pending|applied|global|project trust)\b/,
+              /Global permission preset|Approval mode|Fork Conversation|Forked from|Continue in Gemini Web|Browser QA|Local Console|Loopback|Language|This Conversation|Turbo|\b(?:user|assistant|pending|applied|global|project trust)\b/,
               tab,
             );
           assert.equal(
@@ -230,18 +223,65 @@ test('real console: keyboard, temporary override, fork and responsive navigation
     await page.setViewportSize({ width: 420, height: 680 });
     await trigger.click();
     await menu.waitFor();
-    assert.match(await menu.innerText(), /Auto needs/);
-    assert.match(await menu.innerText(), /This Conversation/);
+    assert.match(await menu.innerText(), /Global permission preset/);
+    assert.match(await menu.innerText(), /Approval mode/);
     assert.doesNotMatch(await menu.innerText(), /\p{Script=Han}/u);
     assert.ok(await menu.evaluate((n) => n.scrollWidth <= n.clientWidth + 2));
     await page.keyboard.press('Escape');
     await page.locator('[data-tab=settings]').click();
     await page.getByLabel('Language').selectOption('zh-CN');
     await page.getByLabel('语言').waitFor();
-    assert.equal(await trigger.innerText(), '逐次审批');
+    assert.equal(await trigger.innerText(), '审批模式');
     assert.equal(await page.locator('#offline').isVisible(), false);
     assert.deepEqual(errors, []);
   } finally {
     await b.close();
   }
 });
+
+test(
+  'console: submit a command for approval, then enable global Turbo and run without another review',
+  browser,
+  async (t) => {
+    const { w, cfg } = await fixture(t);
+    const service = await serve(w);
+    t.after(() => service.close());
+    const b = await launch('auto');
+    t.after(() => b.close());
+    const page = await b.newPage({ viewport: { width: 1100, height: 750 } });
+    page.setDefaultTimeout(5000);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const submit = async (line, action) => {
+      await page.locator('[data-tab=jobs]').click();
+      await button('运行命令').click();
+      await page.getByLabel('命令', { exact: true }).fill(line);
+      await button(action).click();
+    };
+    await page.goto(cfg.admin + '/#' + service.key);
+    const first = `node -e "console.log('first')"`;
+    await submit(first, '提交审批');
+    await page.locator('article pre').filter({ hasText: first }).waitFor();
+    assert.equal(w.jobs.list().length, 0);
+    await button('批准此次操作').click();
+    await button('查看任务日志').click();
+    await page
+      .locator('article pre')
+      .filter({ hasText: /本机审批.*first/s })
+      .waitFor();
+    await page.locator('[data-tab=settings]').click();
+    await page.locator('#permission-settings summary').click();
+    const preset = page.getByLabel('全局权限预设', { exact: true });
+    assert.deepEqual(await preset.locator('option').allTextContents(), ['审批模式', '极速模式']);
+    await preset.selectOption('turbo');
+    await button('应用').click();
+    await button('开启极速模式').click();
+    await button('极速模式').waitFor();
+    await submit('node --version', '运行');
+    await page
+      .locator('article pre')
+      .filter({ hasText: /无需审批.*v\d+/s })
+      .waitFor();
+    assert.equal(w.jobs.list().length, 2);
+    assert.equal(w.reviews.size, 1);
+  },
+);

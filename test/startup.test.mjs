@@ -304,7 +304,7 @@ test(
     await page.setViewportSize({ width: 360, height: 640 });
     await page.locator('#app-settings summary').click();
     await button('说明：权限').hover();
-    assert.match(await tip.innerText(), /沙箱/);
+    assert.match(await tip.innerText(), /审批模式.*极速模式/);
     await page.mouse.move(0, 0);
     await page.locator('#target .help').tap();
     const box = await tip.boundingBox();

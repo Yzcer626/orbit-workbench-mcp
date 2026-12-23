@@ -90,7 +90,7 @@ function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
   });
   app.get('/panel/status', (req, res) => {
     if (!panel.key || !sameSecret(req.get('x-orbit-panel'), panel.key)) return res.sendStatus(401);
-    const { projectId, root, remote, readOnly, reviews, jobs, sessions, artifacts } = w.state();
+    const { projectId, root, remote, readOnly, reviews, permissions, sessions, artifacts } = w.state();
     const chosen = sessions.find((s) => s.id === panel.session);
     if (!chosen) return res.sendStatus(403);
     res.json({
@@ -99,11 +99,11 @@ function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
       project: path.basename(root),
       remote,
       readOnly,
-      permissions: chosen.permissions,
+      permissions,
       reviews: reviews
         .slice(0, 18)
         .map(({ id, kind, at, status, verification }) => ({ id, kind, at, status, verification })),
-      jobs,
+      jobs: w.jobs.list(),
       artifacts: artifacts.map(({ kind, at }) => ({ kind, at })),
       checkpoints: w.ws.list().map(({ id, status, at }) => ({ id, status, at })),
       selected: chosen.branch ? { id: chosen.branch.slice(0, 8), type: 'Bound conversation' } : null,
@@ -179,17 +179,7 @@ function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
     panel.set(session);
     res.json({ enabled: !!panel.key });
   });
-  app.get('/api/permissions', (_req, res) => {
-    w.permissions.check();
-    res.json({
-      ...w.permissions.scope(),
-      rules: w.permissions.project.rules.map(({ effect, name, argumentDigest }) => ({
-        effect,
-        name,
-        argumentDigest,
-      })),
-    });
-  });
+  app.get('/api/permissions', (_req, res) => res.json(w.permissions.resolve()));
   app.post('/api/permissions', (req, res) => {
     w.updatePolicy(req.body);
     res.json({ ok: true });
@@ -222,7 +212,10 @@ function adminApp(app, w, key, auth, stdio, panel, stop, startup, funnel) {
     ensure(image, 'No screenshot');
     res.json(image);
   });
-  app.post('/api/recipes/:name', (req, res) => res.json(w.run(req.params.name)));
+  app.post('/api/jobs', (req, res) => {
+    const { expectedMode, ...input } = req.body;
+    res.json(w.run(input, 'console', { expectedMode }));
+  });
   app.get('/api/jobs/:id', async (req, res) =>
     res.json(await w.jobs.logs(req.params.id, 0, req.orbitLocale)),
   );
@@ -267,7 +260,6 @@ export async function serve(
     try {
       auth.prune();
       if (panel.session && !w.sessions.has(panel.session)) panel.set(null);
-      if (w.cfg.sandbox !== 'none') w.permissions.check();
     } catch {
       console.error('Orbit:', translator(preferredLocale(w.cfg.storage))('error.policyState'));
     }

@@ -150,6 +150,10 @@ pre {
   overflow: auto;
   user-select: text;
 }
+/* Keep the whole command in normal flow before the approval buttons. */
+pre.command-line {
+  max-height: none;
+}
 button,
 select,
 input,

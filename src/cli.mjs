@@ -213,8 +213,8 @@ async function main() {
               : cfg.publicOrigin
                 ? 'OAuth HTTPS'
                 : t('loopback'),
-            cfg.readOnly ? t('readOnly') : t.value('mode', w.permissions.resolve('console').mode),
-            t('sandbox') + ': ' + t(w.permissions.available ? 'verified' : 'unavailable'),
+            cfg.readOnly ? t('readOnly') : t.value('mode', w.permissions.resolve().mode),
+            t('sandbox') + ': ' + (cfg.sandbox === 'none' ? t('diagnostic.None') : cfg.sandbox),
           ].join(' · '),
         '  ' + t('field.config') + '    ' + cfg.filename,
         '  MCP    ' + service.auth.resource.href,

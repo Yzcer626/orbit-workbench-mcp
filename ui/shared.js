@@ -4,7 +4,7 @@ export let t, modes;
 export function setLocale(locale) {
   t = translator(locale);
   document.documentElement.lang = t.locale;
-  modes = Object.fromEntries(['review', 'auto', 'turbo'].map((key) => [key, t.value('mode', key)]));
+  modes = Object.fromEntries(['review', 'turbo'].map((key) => [key, t.value('mode', key)]));
 }
 setLocale(document.documentElement.lang);
 const symbols = {
@@ -29,7 +29,6 @@ const symbols = {
   info: 'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20 M12 11v6m0-10v.3',
   review: 'M6 9h12q2 0 2 2v9q0 2-2 2H6q-2 0-2-2v-9q0-2 2-2 M7 9V6a5 5 0 0 1 10 0v3 M12 14v2',
   turbo: 'M12 2 3 5v6q0 8 9 11 9-3 9-11V5z M12 7v5m0 4v.2',
-  auto: 'M13 2 4 14h7l-1 8 10-13h-8z',
   check: 'm4 12 5 5L20 6',
   fork: 'M6 6v12m0-5q12 0 12-7 M4 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0M4 20a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
   copy: 'M9 9h12v12H9z M5 15H3V3h12v2',
@@ -169,10 +168,10 @@ export function section(id, title, body, status) {
   node.id = id;
   return node;
 }
-export function permissionMenu(root, p, choose, exceptions) {
+export function permissionMenu(root, p, choose) {
   const trigger = button(modes[p.mode], toggle, '', p.mode);
   trigger.append(icon('chevron'));
-  trigger.title = t.message(p.reason) || t('localPermissions');
+  trigger.title = t.message(p.reason) || t('preset.global');
   trigger.setAttribute('aria-haspopup', 'menu');
   trigger.setAttribute('aria-expanded', 'false');
   root.replaceChildren(trigger);
@@ -193,30 +192,19 @@ export function permissionMenu(root, p, choose, exceptions) {
       close();
       return;
     }
-    const title = t(p.override ? 'scope.session' : 'localPermissions');
+    const title = t('preset.global');
     menu = el('div', 'menu', el('div', 'menu-title', title));
     menu.role = 'menu';
     menu.setAttribute('aria-label', title);
     trigger.setAttribute('aria-expanded', 'true');
-    const tips = {
-      review: p.sandbox ? t('reviewSandbox') : t('reviewRequired'),
-      auto: t('autoHint'),
-      turbo: t('turboHint'),
-    };
-    for (const key of p.sandbox ? ['review', 'auto', 'turbo'] : ['review', 'turbo']) {
+    const tips = { review: t('reviewRequired'), turbo: t('turboHint') };
+    for (const key of Object.keys(modes)) {
       const line = el('div', 'choice flex', modes[key]);
-      if (p.defaultMode === key) {
-        const source = el('span', 'pill', t('fromSettings'), icon('info'));
-        source.title = t.value('scope', p.source);
-        source.tabIndex = 0;
-        source.setAttribute('aria-label', source.title);
-        line.append(source);
-      }
       const b = button(
         el('div', '', line, hint(tips[key])),
         () => {
           close();
-          return choose(key === p.defaultMode ? null : key);
+          return choose(key);
         },
         '',
         key,
@@ -226,29 +214,7 @@ export function permissionMenu(root, p, choose, exceptions) {
       if (p.mode === key) b.append(icon('check'));
       menu.append(b);
     }
-    if (!p.sandbox)
-      menu.append(
-        el('hr'),
-        el(
-          'div',
-          'menu-note',
-          icon('info'),
-          el('span', '', p.sandbox === null ? t('checkingSandbox') : t('sandboxRequired')),
-        ),
-      );
     if (p.reason) menu.append(el('div', 'menu-note warn', t.message(p.reason)));
-    if (p.exceptions)
-      menu.append(
-        button(
-          `${p.exceptions} · ${t('exceptionsShort')}`,
-          () => {
-            close();
-            exceptions();
-          },
-          '',
-          'settings',
-        ),
-      );
     menu.onkeydown = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();

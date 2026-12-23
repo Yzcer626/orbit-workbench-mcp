@@ -5,45 +5,39 @@ import http from 'node:http';
 import { fixture, port } from './fixture.mjs';
 import { inspectGit } from '../src/jobs.mjs';
 
-const node = (script, timeoutSec = 30) => ({
-  executable: process.execPath,
-  args: ['-e', script],
-  timeoutSec,
-});
-test('approved named jobs support output, workflow failure, stop and timeout', async (t) => {
-  const { w } = await fixture(t, {
-    commands: {
-      one: node('console.log("one")'),
-      bad: node('process.exit(7)'),
-      last: node('console.log("not run")'),
-      wait: node('setInterval(()=>{},1000)', 1),
-    },
-    workflows: { verify: ['one', 'bad', 'last'] },
-  });
-  assert.throws(() => w.run('missing'));
-  const r = w.run('verify');
-  assert.equal(w.jobs.list().length, 0);
-  await w.decide(r.id, true);
-  const { result } = await w.review(r.id);
-  for (let i = 0; i < 100 && w.jobs.get(result.jobId).status === 'running'; i++)
-    await new Promise((r) => setTimeout(r, 30));
-  const waiting = await w.jobs.logs(result.jobId);
-  assert.equal(waiting.status, 'waiting');
-  await w.decide(waiting.reviewId, true);
-  const j = await w.jobs.logs(result.jobId, 8);
+test('shell jobs validate input and support output, nonzero exit, timeout and stop', async (t) => {
+  const { w, write } = await fixture(t);
+  for (const input of [
+    { command: '' },
+    { command: '   ' },
+    { command: 'echo ok\nexit' },
+    { command: 'x\0' },
+    { command: 'x\u202e' },
+    { command: 'x'.repeat(8001) },
+    { command: 'echo ok', timeoutSec: 0 },
+    { command: 'echo ok', timeoutSec: 14401 },
+    { command: 'echo ok', cwd: '..' },
+  ]) {
+    assert.throws(() => w.run(input));
+  }
+  assert.equal(w.reviews.size, 0);
+  const approve = async (command, timeoutSec) => {
+    const review = w.run({ command, timeoutSec });
+    assert.equal(review.status, 'pending');
+    return (await w.decide(review.id, true)).jobId;
+  };
+  write('with space.js', `console.log('my output'); console.error('my error');process.exit(7)`);
+  const id = await approve('node "with space.js"');
+  const j = await w.jobs.logs(id, 8);
   assert.equal(j.status, 'failed');
   assert.equal(j.code, 7);
-  assert.match(j.log, /one/);
-  assert.doesNotMatch(j.log, /not run/);
-  async function approved(name) {
-    const r = w.run(name);
-    await w.decide(r.id, true);
-    return (await w.review(r.id)).result;
-  }
-  const timeout = await approved('wait');
-  assert.equal((await w.jobs.logs(timeout.jobId, 5)).status, 'timeout');
-  const stop = await approved('wait');
-  assert.equal((await w.jobs.stop(stop.jobId)).status, 'stopped');
+  assert.match(j.log, /my output/);
+  assert.match(j.log, /my error/);
+  const wait = 'node -e "setInterval(()=>{},1000)"';
+  const timeout = await approve(wait, 1);
+  assert.equal((await w.jobs.logs(timeout, 5)).status, 'timeout');
+  const stop = await approve(wait);
+  assert.equal((await w.jobs.stop(stop)).status, 'stopped');
 });
 test('selected Git commit, branch, fast forward and default push policy', async (t) => {
   const { root, ws, w, write } = await fixture(t);
@@ -105,17 +99,16 @@ test(
   },
 );
 test('separate approvals link an edit, a checkpoint and a verification job', async (t) => {
-  const { w, ws } = await fixture(t, {
-    commands: { verify: node("console.log(require('node:fs').readFileSync('file.txt','utf8'))") },
-  });
+  const { w, ws } = await fixture(t);
+  const verifyCommand = `node -e "console.log(require('node:fs').readFileSync('file.txt','utf8'))"`;
   const req = w.propose({
     title: 'create',
     operations: [{ kind: 'create', path: 'file.txt', text: 'workflow verified' }],
-    verify: 'verify',
+    verifyCommand,
   });
   assert.equal(ws.bytes('file.txt', true), null);
   assert.equal(w.jobs.list().length, 0);
-  assert.equal(w.state().reviews[0].verify, 'verify');
+  assert.equal(w.state().reviews[0].verifyCommand, verifyCommand);
   await w.decide(req.id, true);
   const { result } = await w.review(req.id);
   assert.equal(result.jobId, undefined);

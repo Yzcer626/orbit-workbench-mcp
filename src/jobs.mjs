@@ -1,13 +1,40 @@
 import { spawn, execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { z } from 'zod';
+import { TerminalSandbox } from './sandbox.mjs';
 import { translator } from '../ui/i18n.js';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
-import { clip, ensure, errorText, now, trimmedEnv, uid, inside } from './common.mjs';
+import { clip, ensure, errorText, now, trimmedEnv, uid } from './common.mjs';
 
 const windows = process.platform === 'win32';
 const run = promisify(execFile);
+// One command line per request. Never hide controls or directional overrides in the approval UI.
+export const commandLine = z
+  .string()
+  .min(1)
+  .max(8000)
+  .regex(/^[^\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]+$/)
+  .refine((text) => text.trim().length > 0 && text.isWellFormed(), 'Provide a single command line');
+export const jobInput = z.strictObject({
+  command: commandLine,
+  timeoutSec: z.number().int().min(1).max(14400).default(180),
+});
+export const commandShell = windows ? 'cmd.exe' : '/bin/sh';
+// Keep arguments out of persistent events, conversation evidence and shared status summaries.
+export function commandName(command) {
+  return /^\s*([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63})(?=\s|$)/.exec(command)?.[1] || commandShell;
+}
+function shellInvocation(command) {
+  return windows
+    ? {
+        executable: path.join(process.env.SystemRoot, 'System32', 'cmd.exe'),
+        args: ['/d', '/s', '/c', `"${command}"`],
+      }
+    : { executable: '/bin/sh', args: ['-c', command] };
+}
+
 // Mark only Orbit's own lines. A command can print identical text and it must remain verbatim.
 function renderLog(job, locale) {
   if (!locale) return job.log;
@@ -30,118 +57,80 @@ function renderLog(job, locale) {
   return result + job.log.slice(cursor);
 }
 export class Jobs {
-  constructor(cfg, gate) {
+  constructor(cfg, gate, sandbox = new TerminalSandbox(cfg)) {
     this.gate = gate;
     this.cfg = cfg;
+    this.sandbox = sandbox;
     this.jobs = new Map();
   }
-  recipes() {
-    return [
-      ...Object.entries(this.cfg.commands).map(([name, c]) => ({
-        name,
-        description: c.description,
-        timeoutSec: c.timeoutSec,
-      })),
-      ...Object.entries(this.cfg.workflows).map(([name, steps]) => ({ name, steps })),
-    ];
-  }
-  plan(name) {
-    const names = Object.hasOwn(this.cfg.workflows, name) ? this.cfg.workflows[name] : [name];
-    return names.map((key) => {
-      ensure(Object.hasOwn(this.cfg.commands, key), 'Unknown recipe; check project_info');
-      const command = this.cfg.commands[key];
-      const executable = fs.realpathSync.native(command.executable);
-      ensure(
-        !inside(this.cfg.root, executable) && fs.statSync(executable).isFile(),
-        'Untrusted executable',
-      );
-      return { name: key, ...command, executable };
-    });
-  }
-  start(name, authorization, parent) {
-    ensure(authorization && this.gate, 'Command permission required');
+  start({ command, timeoutSec }, { session, branch, approval, parent }) {
     ensure(!this.cfg.readOnly, 'Read only');
-    ensure(
-      this.list().filter((j) => ['running', 'waiting'].includes(j.status)).length < 4,
-      'At most four jobs can run',
-    );
-    const steps = this.plan(name);
+    ensure(this.list().filter((j) => j.status === 'running').length < 4, 'At most four jobs can run');
+    let invocation = shellInvocation(command);
+    const sandboxed = this.cfg.sandbox === 'bubblewrap';
+    if (sandboxed) {
+      ensure(this.sandbox.probe(), 'Terminal sandbox is unavailable');
+      invocation = this.sandbox.wrap(invocation);
+    }
+    // Recheck the global policy after any wait, immediately before spawning the reviewed line.
+    const decision = this.gate.authorize(session, approval);
     const job = {
       id: uid(),
-      name,
-      session: authorization.session,
-      branch: authorization.branch,
+      name: commandName(command),
+      command,
+      session,
+      branch,
       parent,
-      decisions: [],
+      decision: { ...decision, sandboxed },
       at: now(),
       status: 'running',
       log: '',
       logLength: 0,
       markers: [],
-      step: 0,
-      steps: steps.length,
     };
     this.jobs.set(job.id, job);
     if (this.jobs.size > 40) {
       const old = [...this.jobs.values()].find((j) => j.status !== 'running');
       if (old) this.jobs.delete(old.id);
     }
-    job.finished = this.execute(job, steps, authorization);
+    job.finished = this.execute(job, invocation, timeoutSec);
     return { jobId: job.id };
   }
-  async execute(job, steps, authorization) {
+  async execute(job, { executable, args }, timeoutSec) {
     const append = (data, marker) => {
       if (marker) job.markers.push({ start: job.logLength, end: job.logLength + data.length, ...marker });
       job.logLength += data.length;
       job.log = (job.log + data).slice(-96000);
     };
     try {
-      for (let i = 0; i < steps.length; i++) {
-        if (job.cancelled) break;
-        job.step = i + 1;
-        job.code = undefined;
-        append('\n[' + job.step + '/' + job.steps + '] ' + steps[i].name + '\n');
-        if (i > 0) {
-          const decision = this.gate.check(job.session, job.name, i);
-          if (decision.action === 'ask') {
-            job.status = 'waiting';
-            authorization = await this.gate.wait(job, decision);
-            job.status = 'running';
-          } else authorization = decision;
-        }
-        if (job.cancelled) break;
-        // Revalidate even after an asynchronous approval. No yield between validation and spawn.
-        const { step, reason, mode, source, sandboxed } = this.gate.launch(job, authorization, steps[i]);
-        const decision = { step: step.name, reason, mode, source, sandboxed };
-        job.decisions.push(decision);
-        append(mode + ' · ' + source + ' · ' + reason + '\n', { decision });
-        const child = spawn(step.executable, step.args, {
-          cwd: this.cfg.root,
-          env: trimmedEnv(),
-          shell: false,
-          windowsHide: true,
-          detached: !windows,
-          stdio: ['ignore', 'pipe', 'pipe'],
+      const { mode, source, reason } = job.decision;
+      append(mode + ' · ' + source + ' · ' + reason + '\n', { decision: job.decision });
+      const child = spawn(executable, args, {
+        windowsVerbatimArguments: windows,
+        cwd: this.cfg.root,
+        env: trimmedEnv(),
+        shell: false,
+        windowsHide: true,
+        detached: !windows,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      job.child = child;
+      const timer = setTimeout(() => {
+        this.stop(job.id, 'timeout').catch((e) => append(errorText(e)));
+      }, timeoutSec * 1000);
+      for (const pipe of [child.stdout, child.stderr]) {
+        const decoder = new StringDecoder('utf8');
+        pipe.on('data', (chunk) => append(decoder.write(chunk)));
+        pipe.on('end', () => append(decoder.end()));
+      }
+      try {
+        job.code = await new Promise((resolve, reject) => {
+          child.once('error', reject);
+          child.once('close', resolve);
         });
-        job.child = child;
-        const timer = setTimeout(() => {
-          this.stop(job.id, 'timeout').catch((e) => append(errorText(e)));
-        }, step.timeoutSec * 1000);
-        for (const pipe of [child.stdout, child.stderr]) {
-          const decoder = new StringDecoder('utf8');
-          pipe.on('data', (chunk) => append(decoder.write(chunk)));
-          pipe.on('end', () => append(decoder.end()));
-        }
-        try {
-          job.code = await new Promise((resolve, reject) => {
-            child.once('error', reject);
-            child.once('close', resolve);
-          });
-        } finally {
-          clearTimeout(timer);
-          job.child = null;
-        }
-        if (job.code !== 0) break;
+      } finally {
+        clearTimeout(timer);
+        job.child = null;
       }
       job.status = job.cancelled || (job.code === 0 ? 'passed' : 'failed');
     } catch (err) {
@@ -157,21 +146,19 @@ export class Jobs {
     ensure(job, 'Unknown job');
     return job;
   }
-  list() {
+  list(local = false) {
     return [...this.jobs.values()]
       .reverse()
-      .map(({ id, name, at, ended, status, code, step, steps, session, decisions, reviewId }) => ({
-        session,
-        decisions,
-        reviewId,
+      .map(({ id, name, command, at, ended, status, code, session, decision }) => ({
         id,
         name,
         at,
         ended,
         status,
         code,
-        step,
-        steps,
+        session,
+        decision,
+        ...(local && { command }),
       }));
   }
   async logs(id, waitSeconds = 0, locale) {
@@ -193,11 +180,6 @@ export class Jobs {
   }
   async stop(id, reason = 'stopped') {
     const job = this.get(id);
-    if (job.status === 'waiting') {
-      job.cancelled = reason;
-      this.gate.cancel(job);
-      await job.finished;
-    }
     const child = job.child;
     if (child?.pid && child.exitCode === null && !child.signalCode) {
       job.cancelled = reason;
@@ -221,7 +203,7 @@ export class Jobs {
   async close() {
     await Promise.allSettled(
       this.list()
-        .filter((j) => ['running', 'waiting'].includes(j.status))
+        .filter((j) => j.status === 'running')
         .map((j) => this.stop(j.id)),
     );
   }

@@ -23,7 +23,6 @@ const legacyReasons = new Map([
   ['Project trust required', 'reason.noTrust'],
   ['New or modified preset', 'reason.changed'],
 ]);
-const recipes = ['recipe.demoTest', 'recipe.preview', 'recipe.install'];
 
 export function translator(locale) {
   const lang = supportedLocale(locale) ? locale : 'zh-CN';
@@ -46,10 +45,6 @@ export function translator(locale) {
       : s.label === 'Local MCP'
         ? t('localMcp')
         : s.label;
-  t.description = (text) => {
-    const key = recipes.find((key) => en[key] === text || zhCN[key] === text);
-    return key ? t(key) : text;
-  };
   t.message = (text) => {
     if (!text || typeof text !== 'string') return text;
     const key = messages.get(text);
@@ -118,12 +113,11 @@ export function translator(locale) {
         if (data.startsWith('Conversation only')) return t('baseline.noGit');
         if (data.startsWith('Current HEAD')) return t('baseline.git');
         return data;
+      case 'commandMode':
       case 'mode':
         return t.value('mode', t.value('diagnostic', data));
       case 'source':
         return t.value('scope', data);
-      case 'description':
-        return t.description(data);
       case 'verification':
         return t.value('status', data);
       case 'action':

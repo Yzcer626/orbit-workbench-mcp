@@ -186,7 +186,7 @@ test('worktree requires review; new branch uses HEAD, a new read-only profile an
   assert.equal(copy.cfg.readOnly, true);
   assert.notEqual(copy.cfg.projectId, w.cfg.projectId);
   assert.equal(copy.history.get(result.branch).last, 3);
-  assert.equal(copy.permissions.resolve('console').mode, 'review');
+  assert.equal(copy.permissions.resolve().mode, 'review');
   await copy.close();
 });
 test('Antigravity panel stdio bridge only exposes summaries and never uses the admin key', async (t) => {
@@ -214,9 +214,10 @@ test('Antigravity panel stdio bridge only exposes summaries and never uses the a
     assert.equal(tools.length, 2);
     assert.equal(tools[0]._meta['com.google.antigravity/ui'].entrypoints.length, 2);
     const view = await client.readResource({ uri: tools[0]._meta.ui.resourceUri });
-    assert.match(view.contents[0].text, /Local Permissions/);
+    assert.match(view.contents[0].text, /Global permission preset/);
     const status = (await client.callTool({ name: 'orbit_panel_status', arguments: {} })).structuredContent;
     assert.equal(status.projectId, cfg.projectId);
+    assert.equal(status.permissions.mode, 'review');
     assert.equal(status.locale, null);
     assert.doesNotMatch(view.contents[0].text, /^import .* from/m);
     const update = await fetch(cfg.admin + '/api/preferences', {
@@ -257,7 +258,7 @@ test('Antigravity panel stdio bridge only exposes summaries and never uses the a
         await page.getByText('浏览器测试').waitFor();
         assert.doesNotMatch(
           await page.locator('body').innerText(),
-          /Local Permissions|Request Review|Browser QA/,
+          /Global permission preset|Approval mode|Browser QA/,
         );
         assert.deepEqual(errors, []);
       } finally {
