@@ -123,9 +123,12 @@ export const zhCN = {
   'error.launchProfile': '一键启动配置无效，请重新设置默认项目。',
   'error.launchSettings': '启动设置无效，请核对项目名称。',
   'error.runningProfile': '正在运行的项目或配置不同，请先停止旧服务。',
-  'cli.tailscaleInstall': '正在打开 Tailscale 安装程序。请确认安装，取消则仅在本机运行。',
+  'cli.tailscaleInstall':
+    '正在下载 Tailscale，首次下载可能需要几分钟。请在 Tailscale Setup 中确认安装（Alt+Tab 切换窗口），取消则仅在本机运行。\n       如需更改安装位置，直接在 Destination Folder 页编辑路径并点 Next，无需点 Change。',
   'cli.tailscaleLogin': '正在连接 Tailscale。如浏览器提示登录，请完成登录。',
   'cli.funnelStarting': '正在开启公网转发。首次使用请按 Tailscale 提示允许 Funnel。',
+  'error.tailscaleInstall': 'Tailscale 安装已取消或失败。如需公网访问，请安装 Tailscale 后重启工作台。',
+  'error.tailscaleInstallTimeout': '等待 Tailscale 安装超时。如安装窗口仍在，请完成安装后重启工作台。',
   'error.tailscaleMissing': '无法使用 Tailscale，请检查安装和系统服务后重启工作台。',
   'error.tailscaleDns': '请登录 Tailscale 并启用 MagicDNS 后重启工作台。',
   'error.funnelBusy': '其他 Tailscale 服务已占用 HTTPS 443 端口，工作台未更改该服务。',

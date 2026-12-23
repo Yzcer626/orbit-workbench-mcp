@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile, fork } from 'node:child_process';
+import { execFile, fork, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { configure, profileId } from './config.mjs';
@@ -8,11 +9,32 @@ import { ensure, load, pause, save, trimmedEnv } from './common.mjs';
 import { en } from '../ui/locales/en.js';
 
 const options = () => ({ windowsHide: true, env: trimmedEnv() });
-function executable() {
+async function executable() {
   if (process.platform !== 'win32') return 'tailscale';
-  // The parent process's PATH has not changed immediately after installation.
   const file = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe');
-  return fs.existsSync(file) ? file : 'tailscale.exe';
+  if (fs.existsSync(file)) return file;
+  // The MSI records the selected directory here. The running launcher's PATH
+  // still predates installation, and the directory can contain non-ASCII text.
+  try {
+    const { stdout } = await promisify(execFile)(
+      path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\\SOFTWARE\\Tailscale IPN','','')",
+      ],
+      { ...options(), timeout: 4000 },
+    );
+    const dir = stdout.trim();
+    if (path.isAbsolute(dir)) {
+      const custom = path.join(dir, 'tailscale.exe');
+      if (fs.existsSync(custom)) return custom;
+    }
+  } catch {
+    // Installations without the MSI registry entry can still be on PATH.
+  }
+  return 'tailscale.exe';
 }
 
 function foreground(cli, args) {
@@ -25,8 +47,8 @@ function foreground(cli, args) {
 
 // Both `up` and `funnel` can ask for approval before completing. Only open
 // Tailscale's own sign-in/approval links, never the advertised server URL.
-async function command(args, { launch, browser, timeout, warn }, origin) {
-  const child = launch(executable(), args);
+async function command(args, { cli, launch, browser, timeout, warn }, origin) {
+  const child = launch(cli, args);
   const failure = origin ? en['error.funnelStopped'] : en['error.tailscaleDns'];
   // With an explicitly disconnected fork, Node on Windows can emit exit
   // without close. The worker exits only after its CLI child has closed.
@@ -78,44 +100,50 @@ async function command(args, { launch, browser, timeout, warn }, origin) {
   }
 }
 
-async function status(run, args) {
-  const { stdout } = await run(executable(), args, { ...options(), timeout: 10000 });
+async function status({ run, cli }, args) {
+  const { stdout } = await run(cli, args, { ...options(), timeout: 10000 });
   return JSON.parse(stdout);
 }
 
-async function initialStatus({ run, browser, notify }) {
+async function initialStatus(settings) {
+  const { browser, notify, spawnInstaller, resolveCli } = settings;
   const args = ['status', '--json', '--peers=false'];
+  settings.cli = await resolveCli();
   try {
-    return await status(run, args);
+    return await status(settings, args);
   } catch (error) {
-    if (error.code !== 'ENOENT' || !browser || process.platform !== 'win32') throw error;
+    ensure(error.code === 'ENOENT' && browser && spawnInstaller, en['error.tailscaleMissing']);
   }
   notify('cli.tailscaleInstall');
-  await run(
+  // WinGet needs the terminal for live download progress and interactive prompts.
+  // Give the download and the Windows setup wizard time to finish together.
+  const installer = spawnInstaller(
     'winget.exe',
     ['install', '--id', 'Tailscale.Tailscale', '--exact', '--source', 'winget', '--interactive'],
-    { ...options(), timeout: 300000 },
+    { env: trimmedEnv(), stdio: 'inherit', timeout: 15 * 60_000 },
   );
+  const [code] = await once(installer, 'close').catch(() => []);
+  ensure(!installer.killed, en['error.tailscaleInstallTimeout']);
+  ensure(code === 0, en['error.tailscaleInstall']);
+  settings.cli = await resolveCli();
   // Windows may still be starting the system service when WinGet returns.
   const deadline = Date.now() + 10000;
   for (;;) {
     try {
-      return await status(run, args);
-    } catch (error) {
-      if (Date.now() >= deadline) throw error;
+      return await status(settings, args);
+    } catch {
+      ensure(Date.now() < deadline, en['error.tailscaleMissing']);
       await pause(500);
     }
   }
 }
 
 async function hostname(settings) {
-  let state = await initialStatus(settings).catch(() => {
-    throw new Error(en['error.tailscaleMissing']);
-  });
+  let state = await initialStatus(settings);
   if (settings.browser && ['NeedsLogin', 'Stopped', 'Starting', 'NoState'].includes(state?.BackendState)) {
     settings.notify('cli.tailscaleLogin');
     await command(['up'], settings);
-    state = await status(settings.run, ['status', '--json', '--peers=false']);
+    state = await status(settings, ['status', '--json', '--peers=false']);
   }
   const name = state?.Self?.DNSName?.replace(/\.$/, '').toLowerCase();
   ensure(
@@ -133,6 +161,8 @@ export async function connectFunnel(
     requested = false,
     browser,
     run = promisify(execFile),
+    resolveCli = executable,
+    spawnInstaller = process.platform === 'win32' ? spawn : undefined,
     launch = foreground,
     timeout = browser ? 180000 : 15000,
     notify = () => {},
@@ -140,7 +170,7 @@ export async function connectFunnel(
   } = {},
 ) {
   if (!requested && (cfg.funnel === false || (cfg.publicOrigin && !cfg.funnel))) return;
-  const settings = { browser, run, launch, timeout, notify, warn };
+  const settings = { browser, run, resolveCli, spawnInstaller, launch, timeout, notify, warn };
   let session;
   try {
     const publicOrigin = await hostname(settings);
@@ -150,7 +180,7 @@ export async function connectFunnel(
     );
     // Automatic startup must not replace a user's private Serve handler or a
     // different project's Funnel. Leave all other ports and sessions alone.
-    const active = await status(run, ['funnel', 'status', '--json']);
+    const active = await status(settings, ['funnel', 'status', '--json']);
     ensure(
       ![active, ...Object.values(active?.Foreground ?? {})].some((s) => s?.TCP?.[443]),
       en['error.funnelBusy'],

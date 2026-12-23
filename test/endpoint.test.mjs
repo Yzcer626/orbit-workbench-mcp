@@ -92,21 +92,33 @@ test('automatic first-run setup opens only Tailscale approvals and waits for the
   cfg.filename = path.join(storage, 'profile.json');
   save(cfg.filename, raw);
   let loggedIn = false,
-    installed = process.platform !== 'win32';
-  const run = async (cli, args) => {
-    if (cli === 'winget.exe') {
-      assert.deepEqual(args, [
-        'install',
-        '--id',
-        'Tailscale.Tailscale',
-        '--exact',
-        '--source',
-        'winget',
-        '--interactive',
-      ]);
+    installed = false;
+  const customCli = 'D:\\My Tools\\工具\\Tailscale\\tailscale.exe';
+  const resolveCli = t.mock.fn(() => (installed ? customCli : 'tailscale.exe'));
+  const notices = [];
+  const spawnInstaller = (cli, args, options) => {
+    assert.deepEqual(notices, ['cli.tailscaleInstall']);
+    assert.equal(cli, 'winget.exe');
+    assert.deepEqual(args, [
+      'install',
+      '--id',
+      'Tailscale.Tailscale',
+      '--exact',
+      '--source',
+      'winget',
+      '--interactive',
+    ]);
+    assert.equal(options.stdio, 'inherit');
+    assert.ok(options.timeout > 300_000);
+    const child = new EventEmitter();
+    queueMicrotask(() => {
       installed = true;
-      return;
-    }
+      child.emit('close', 0);
+    });
+    return child;
+  };
+  const run = async (cli, args) => {
+    assert.equal(cli, installed ? customCli : 'tailscale.exe');
     if (args[0] === 'funnel') return { stdout: JSON.stringify({ TCP: { 8443: { HTTPS: true } } }) };
     assert.deepEqual(args, ['status', '--json', '--peers=false']);
     if (!installed) throw Object.assign(new Error(), { code: 'ENOENT' });
@@ -114,8 +126,9 @@ test('automatic first-run setup opens only Tailscale approvals and waits for the
   };
   const opened = [];
   const browser = async (url) => opened.push(url);
-  const launch = t.mock.fn((_cli, args) =>
+  const launch = t.mock.fn((cli, args) =>
     proxy((child) => {
+      assert.equal(cli, customCli);
       if (args[0] === 'up') {
         child.stderr.write('\thttps://login.tailscale.com/a/test\n');
         loggedIn = true;
@@ -128,7 +141,16 @@ test('automatic first-run setup opens only Tailscale approvals and waits for the
       }
     }),
   );
-  const session = await connectFunnel(cfg, { run, browser, launch });
+  const session = await connectFunnel(cfg, {
+    run,
+    browser,
+    launch,
+    resolveCli,
+    spawnInstaller,
+    notify: (key) => notices.push(key),
+  });
+  assert.equal(resolveCli.mock.callCount(), 2);
+  assert.deepEqual(notices, ['cli.tailscaleInstall', 'cli.tailscaleLogin', 'cli.funnelStarting']);
   assert.deepEqual(opened, ['https://login.tailscale.com/a/test', 'https://login.tailscale.com/f/funnel']);
   assert.equal(session.profile.issuer, origin);
   assert.deepEqual(load(cfg.filename), { ...raw, funnel: true, publicOrigin: origin });
@@ -136,6 +158,35 @@ test('automatic first-run setup opens only Tailscale approvals and waits for the
   await session.close();
   assert.equal(child.connected, false);
   assert.equal(session.error, undefined);
+});
+
+test('a canceled, missing or timed-out installer explains local fallback without starting login', async (t) => {
+  const { cfg } = await fixture(t);
+  const run = async () => {
+    throw Object.assign(new Error(), { code: 'ENOENT' });
+  };
+  const skip = t.mock.fn(assert.fail);
+  assert.match((await connectFunnel(cfg, { run, spawnInstaller: skip })).error, /Tailscale CLI/);
+  for (const [outcome, message] of [
+    ['cancel', /canceled or failed/],
+    ['missing', /canceled or failed/],
+    ['timeout', /Timed out/],
+  ]) {
+    const spawnInstaller = () => {
+      const child = new EventEmitter();
+      child.killed = outcome === 'timeout';
+      queueMicrotask(() => {
+        if (outcome === 'missing') child.emit('error', new Error('winget not found'));
+        else child.emit('close', child.killed ? null : 1);
+      });
+      return child;
+    };
+    const warn = t.mock.fn();
+    const result = await connectFunnel(cfg, { run, browser: skip, launch: skip, spawnInstaller, warn });
+    assert.match(result.error, message);
+    assert.deepEqual(warn.mock.calls[0].arguments, [result.error]);
+  }
+  assert.equal(skip.mock.callCount(), 0);
 });
 
 test('offline, declined, timed out or renamed Funnel never overwrites a project or an existing proxy', async (t) => {

@@ -132,9 +132,14 @@ export const en = {
   'error.launchProfile': 'Invalid launch profile',
   'error.launchSettings': 'Invalid startup settings',
   'error.runningProfile': 'Running profile mismatch',
-  'cli.tailscaleInstall': 'Opening the Tailscale installer. Confirm installation or cancel to stay local.',
+  'cli.tailscaleInstall':
+    'Downloading Tailscale. This may take a few minutes. Confirm in Tailscale Setup (Alt+Tab to switch windows) or cancel to stay local.\n       For a custom folder, edit the path directly on the Destination Folder page and click Next instead of Change.',
   'cli.tailscaleLogin': 'Connecting to Tailscale. Sign in if prompted in your browser.',
   'cli.funnelStarting': 'Starting public forwarding. Approve Funnel in Tailscale if prompted.',
+  'error.tailscaleInstall':
+    'Tailscale installation was canceled or failed. Install Tailscale and restart Orbit for public access.',
+  'error.tailscaleInstallTimeout':
+    'Timed out waiting for Tailscale. If the setup window is still open, finish installation and restart Orbit.',
   'error.tailscaleMissing':
     'Tailscale CLI unavailable. Check the installation and service, then restart Orbit.',
   'error.tailscaleDns': 'Sign in to Tailscale and enable MagicDNS, then restart Orbit.',
