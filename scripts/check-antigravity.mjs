@@ -21,6 +21,7 @@ server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 try {
   for (const expected of ['opened', 'reused']) {
+    const before = performance.now();
     const { stdout } = await promisify(execFile)(
       path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       [
@@ -28,14 +29,25 @@ try {
         '-NonInteractive',
         '-File',
         path.join(base, 'scripts', 'antigravity.ps1'),
+        '-OrbitPanel',
         '-ReuseTab',
         '-SmokePort',
         String(server.address().port),
       ],
       { windowsHide: true, timeout: 65000 },
     );
-    console.log('Antigravity:', stdout.trim(), 'loopback requests:', hits);
-    assert.equal(stdout.trim(), expected);
+    const [status, panel] = stdout.trim().split('|');
+    console.log(
+      'Antigravity:',
+      status,
+      'Orbit:',
+      panel,
+      'loopback requests:',
+      hits,
+      Math.round(performance.now() - before) + 'ms',
+    );
+    assert.equal(status, expected);
+    assert.ok(['opened', 'reused', 'missing'].includes(panel));
     assert.equal(hits, 1);
   }
 } finally {
