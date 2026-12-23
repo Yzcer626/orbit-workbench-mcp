@@ -414,7 +414,7 @@ async function sandboxedPanel(t, client, post) {
   }, view.contents[0].text);
   const frame = page.frameLocator('iframe');
   const button = (name) => frame.getByRole('button', { name, exact: true });
-  return { page, frame, button, wire, errors };
+  return { browser, page, frame, button, wire, errors };
 }
 
 test(
@@ -474,7 +474,7 @@ test(
       configure({ root: target, adminPort: await port(), mcpPort: await port() }, storage),
     );
     t.after(() => next.close());
-    const { page, frame, button, wire, errors } = await sandboxedPanel(t, client, post);
+    const { browser, page, frame, button, wire, errors } = await sandboxedPanel(t, client, post);
     const locale = (locale) =>
       page.evaluate(
         (locale) =>
