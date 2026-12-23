@@ -1,0 +1,155 @@
+@media (max-width: 980px) {
+  nav {
+    width: 52px;
+    padding: 10px 6px;
+  }
+  nav button {
+    justify-content: center;
+    padding: 5px;
+    position: relative;
+  }
+  nav button > span {
+    display: none;
+  }
+  nav button .pill {
+    position: absolute;
+    top: 0;
+    right: 0;
+    font-size: 10px;
+    padding: 1px 4px;
+    display: block;
+  }
+  .compare {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .compare > div {
+    width: 100%;
+  }
+  #folder {
+    display: none;
+  }
+}
+@media (min-width: 721px) {
+  .item-actions > button:not(.item) {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .split {
+    display: block;
+  }
+  .split > .list {
+    position: static;
+    max-height: none;
+    border: 0;
+    padding: 0;
+  }
+  .split.show > .list,
+  .split:not(.show) > .document {
+    display: none;
+  }
+  .back {
+    display: flex;
+  }
+  #content {
+    padding: 12px;
+    scrollbar-gutter: auto;
+  }
+  #heading {
+    padding: 8px 12px;
+    min-height: 44px;
+  }
+  .subnav button {
+    padding-inline: 5px;
+  }
+  #layout nav {
+    width: 42px;
+    padding: 6px 3px;
+  }
+  .sticky {
+    bottom: -12px;
+  }
+  header,
+  footer {
+    gap: 6px;
+    padding: 6px;
+  }
+  #mode {
+    display: none;
+  }
+  #target {
+    flex: 1;
+  }
+  #target select {
+    width: 100%;
+  }
+  footer > .spacer {
+    display: none;
+  }
+  .menu {
+    bottom: 48px;
+  }
+  .row {
+    gap: 8px;
+  }
+  .overview {
+    padding: 0 12px;
+  }
+  .overview .row > .grow {
+    flex-basis: 100%;
+  }
+  .overview button.outline {
+    flex: 1 1 auto;
+  }
+  .summary {
+    padding: 12px;
+  }
+  #content > .control-page {
+    gap: 12px;
+  }
+  .diff > div {
+    grid-template-columns: 27px 27px 1fr;
+  }
+  .diff span {
+    padding: 0 2px;
+  }
+  #detail {
+    padding: 14px;
+  }
+  .menu button {
+    gap: 9px;
+  }
+  .menu .pill {
+    font-size: 0.84em;
+  }
+}
+@media (max-width: 540px) {
+  .brand,
+  #live {
+    flex-basis: 24px;
+  }
+  .brand svg {
+    display: none;
+  }
+  #live {
+    font-size: 0;
+    justify-content: center;
+    gap: 0;
+  }
+}
+@media (forced-colors: active) {
+  button,
+  .pill,
+  .menu {
+    border: 1px solid ButtonText;
+  }
+  .selected,
+  [aria-current],
+  [aria-pressed='true'],
+  [aria-checked='true'],
+  .theme-switch input:checked + span {
+    outline: 1px solid Highlight;
+  }
+}

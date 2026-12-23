@@ -1,0 +1,45 @@
+# Architecture and request flow
+
+[Home](../../README.en.md) · [简体中文](architecture.md)
+
+The two `.cmd` and npm launchers use `scripts/bootstrap.mjs` for dependencies before `src/cli.mjs`. `setup` configures without starting a server. The plugin is optional.
+
+```mermaid
+flowchart TD
+  CLI[Browser / Antigravity] --> Startup[Bootstrap and CLI]
+  Startup --> Service[Service profile]
+  Gemini --> HTTPS[HTTPS: MCP and OAuth only]
+  HTTPS --> MCP[Authenticated MCP HTTP]
+  Local[Local HTTP client] --> MCP
+  MCP --> Workbench
+  Stdio[Local stdio] --> Workbench
+  Service --> Workbench
+  Panel[Plugin view] --> Grant[View authorization]
+  Grant --> Admin[Loopback console API]
+  Browser[Web console] --> Admin
+  Admin --> Workbench
+  Workbench --> Policy[Permissions and reviews]
+  Policy --> Files[Files and checkpoints]
+  Policy --> Jobs[Commands / Git / preview]
+  Workbench --> History[Conversations and explicit handoffs]
+```
+
+## Where to make changes
+
+| Path                                        | Responsibility and boundary                                                                                                                                                                                        |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/startup/`                              | `config` validates external profiles, `system` prepares demos and diagnostics, `startup` handles pinning, reuse and desktop launches.                                                                              |
+| `src/transport/`                            | `http` separates admin and MCP listeners. `endpoint`, `oauth` and `grants` manage addresses and authority; `funnel` manages forwarding. `mcp` registers tools, resources and prompts.                              |
+| `src/workbench.mjs`, `src/permissions.mjs`  | Coordinate workspace, sessions, jobs and approvals. `review-view.mjs` separates local previews from caller results. A preview is not permission.                                                                   |
+| `src/workspace/`                            | `workspace` checks paths, hashes and checkpoints; `workspaces` locks and switches directories; `worktrees` creates Git worktrees; `intelligence` uses a JS/TS worker.                                              |
+| `src/execution/`                            | `jobs` runs commands and Git, `sandbox.mjs` calls its neighboring Python helper and `browser` checks local previews.                                                                                               |
+| `src/conversations/`                        | `hooks` signals activity, `transcripts` reads authorized logs, `conversations` maintains branches and `actions` coordinates worktrees and one-shot handoffs.                                                       |
+| `src/integrations/`, `plugins/antigravity/` | Plugin preparation, view authorization, tray and embedded styles. Plugin stdio is separate from workspace MCP. Native helpers live under `platform/windows/`.                                                      |
+| `ui/`, `shared/i18n/`                       | `app.js` handles navigation, polling and page context. `pages/` implements operations. `style.css` orders styles. Browser and panel share views and translations. Update the plugin module list when adding pages. |
+
+## State and permission lifetimes
+
+1. One launch profile owns one service URL. `ORBIT_HOME` stores defaults, global permissions and language. Per-directory `data/<projectId>/` holds notes and checkpoints. Reconnection restores eligible service grants, not admin keys, reviews or running jobs.
+2. Changing the active folder preserves service identity and authorized clients. Check paths, mode and locks. Running jobs prevent switching. Old pending reviews, handoffs and unfinished pairing are cancelled. Names do not prove identity.
+3. Protected operations use `Permissions.evaluate` and `Workbench.request`. Pending requests bind session and mode until a one-time approval, denial, cancellation or expiry. Execution rechecks policy. Writes and `verifyCommand` have separate decisions. A command request marked `done` does not prove the test passed. Checkpoints only cover file tools.
+4. Plugin control, read-only summary, log source, OAuth and handoff are separate grants. Handoff requires a waiting live call and local confirmation. See [security](../../SECURITY.en.md) and [tests](testing.en.md).

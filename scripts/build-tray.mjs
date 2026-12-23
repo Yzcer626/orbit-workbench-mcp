@@ -1,3 +1,3 @@
-import { buildTray } from '../src/tray.mjs';
+import { buildTray } from '../src/integrations/tray.mjs';
 
 buildTray();

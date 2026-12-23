@@ -23,7 +23,8 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm run check
+      - name: Check syntax, UI types, bilingual guides, runtime assets and formatting
+        run: npm run check
       - run: npm run build:tray
         if: runner.os == 'Windows'
       - run: npm test

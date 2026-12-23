@@ -1,50 +1,24 @@
 import { Permissions } from './permissions.mjs';
-import { Conversations } from './conversations.mjs';
-import { translator } from '../ui/i18n.js';
-import { preferredLocale } from './preferences.mjs';
-import { baseline, planWorktree, createWorktree } from './worktrees.mjs';
-import { redact } from './transcripts.mjs';
+import { Conversations } from './conversations/conversations.mjs';
+import { translator } from '../shared/i18n/index.js';
+import { preferredLocale } from './startup/preferences.mjs';
+import { conversationAction } from './conversations/actions.mjs';
+import { active, reviewView } from './review-view.mjs';
+import { redact } from './conversations/transcripts.mjs';
 import path from 'node:path';
-import { Workspace } from './workspace.mjs';
-import { Jobs, planGit, applyGit, commandLine, commandName, commandShell, jobInput } from './jobs.mjs';
-import { browserTest, previewUrl } from './browser.mjs';
+import { Workspace } from './workspace/workspace.mjs';
+import {
+  Jobs,
+  planGit,
+  applyGit,
+  commandLine,
+  commandName,
+  commandShell,
+  jobInput,
+} from './execution/jobs.mjs';
+import { browserTest, previewUrl } from './execution/browser.mjs';
 import { clip, ensure, errorText, hash, load, now, pause, save, uid } from './common.mjs';
 
-const active = (r) => ['pending', 'running'].includes(r.status);
-function view(r, local = false, t) {
-  const { id, kind, title, at, status, until, error, result } = r;
-  const output = { id, kind, title, at, status, until, error };
-  if (local) {
-    output.session = r.session;
-    output.mode = r.mode;
-    output.restoreId = r.restoreId;
-    output.importPath = r.importPath;
-    if (active(r)) output.verifyCommand = r.verifyCommand;
-    output.branch = r.branch;
-    output.parent = r.parent;
-    output.verification = r.result?.verification;
-    output.passed = result?.passed;
-    output.failure = result?.failure;
-    if (active(r)) output.detail = r.detail;
-    if (result && kind !== 'read') {
-      const { image, ...rest } = result;
-      output.jobId = result.jobId;
-      output.verificationReviewId = result.verificationReviewId;
-      output.verificationError = result.verificationError;
-      // Format the local display before clipping. Raw MCP responses remain unchanged.
-      const text = JSON.stringify(t ? t.details(rest) : rest, null, 2);
-      output.output =
-        t && text.length > 6000 ? text.slice(0, 6000) + '\n… [' + t('truncated') + ']' : clip(text, 6000);
-      output.screenshot = !!image;
-    }
-  } else {
-    output.result = result;
-    if (status === 'pending')
-      output.next =
-        'Await the operator’s local decision. Do not resubmit. Poll review_status with this id.';
-  }
-  return output;
-}
 export class Workbench {
   constructor(cfg, sandbox) {
     this.cfg = cfg;
@@ -201,7 +175,7 @@ export class Workbench {
     }
     if (action === 'run') return this.execute(r, true);
     this.audit('requested', r.id, kind, { session });
-    return view(r);
+    return reviewView(r);
   }
   read(name, input, session, handler) {
     ensure(!this.closed && this.sessions.has(session), 'Session ended');
@@ -375,7 +349,7 @@ export class Workbench {
       await pause(250);
       this.expire();
     }
-    return view(r);
+    return reviewView(r);
   }
   async decide(id, allow) {
     this.expire();
@@ -383,7 +357,7 @@ export class Workbench {
     ensure(r?.status === 'pending' && !this.closed, 'Request is no longer pending');
     if (!allow) {
       this.reject(r, 'denied');
-      return view(r, true);
+      return reviewView(r, true);
     }
     ensure(!this.busy, 'Another review is executing. Retry shortly.');
     ensure(this.sessions.has(r.session), 'Session expired');
@@ -408,7 +382,7 @@ export class Workbench {
       }
       this.busy = false;
       this.complete(r);
-      return view(r, !automatic);
+      return reviewView(r, !automatic);
     };
     try {
       this.permissions.evaluate({ expectedMode: r.mode });
@@ -460,108 +434,15 @@ export class Workbench {
         session,
         until,
       })),
-      reviews: [...this.reviews.values()].reverse().map((r) => view(r, true, t)),
+      reviews: [...this.reviews.values()].reverse().map((r) => reviewView(r, true, t)),
       jobs: this.jobs.list(true),
       activity: this.activity.slice(0, 60),
       artifacts: this.artifacts(),
       busy: this.busy,
     };
   }
-  async conversation(action, p) {
-    const h = this.history;
-    switch (action) {
-      case 'connect':
-        return h.connect(p);
-      case 'refresh':
-        return h.refresh(p.locale);
-      case 'clear':
-        return h.clear();
-      case 'remove': {
-        const removed = h.remove(p.id);
-        for (const session of this.sessions.values())
-          if (session.branch && !removed.items.some((i) => i.id === session.branch)) {
-            session.branch = null;
-            for (const r of this.reviews.values())
-              if (r.session === session.id && r.status === 'pending') this.reject(r, 'cancelled');
-          }
-        return removed;
-      }
-      case 'bind':
-        this.bind(p.session, p.id || null);
-        return { ok: true };
-      case 'link':
-        return h.linkNative(p);
-      case 'get':
-        return h.get(p.id, p.locale);
-      case 'update':
-        return h.update(p);
-      case 'append':
-        return h.append(p);
-      case 'import':
-        return h.importCopy(p);
-      case 'fork':
-        return h.retain(h.branch(p, await baseline(this.ws)));
-      case 'worktree': {
-        const { mode } = this.permissions.evaluate({ external: true, expectedMode: p.expectedMode });
-        const plan = await planWorktree(this, p);
-        const { snapshot, config, ...detail } = plan;
-        return this.request(
-          'worktree',
-          'New Git worktree · HEAD only, excluding uncommitted changes',
-          JSON.stringify(detail, null, 2),
-          () => createWorktree(this, plan, p, mode),
-          'console',
-          { external: true, expectedMode: mode },
-        );
-      }
-      case 'preview': {
-        ensure(this.sessions.has(p.session), 'Session expired');
-        let context = '';
-        if (p.context) {
-          const current = await baseline(this.ws);
-          const files = current.files?.slice(0, 30).map(({ path, status }) => {
-            try {
-              return { path, status, sha256: hash(this.ws.bytes(path)) };
-            } catch {
-              return { path, status };
-            }
-          });
-          const evidence = h
-            .get(p.id)
-            .evidence.filter((e) => e.turn <= p.turn)
-            .map(({ diff, ...e }) => e);
-          context = JSON.stringify(
-            translator(p.locale).details({
-              ...current,
-              files,
-              evidence,
-              notes: (p.notes || []).map((id) => redact(this.note(id).body)),
-            }),
-            null,
-            2,
-          );
-          ensure(context.length <= 24000, 'Project context too large. Select fewer notes.');
-        }
-        return h.preview(p, context);
-      }
-      case 'grant': {
-        const item = h.previews.get(p.preview);
-        ensure(this.sessions.has(p.session), 'Session expired');
-        if (p.allow)
-          ensure(
-            !this.busy && !this.jobs.list().some((j) => j.session === p.session && j.status === 'running'),
-            'Stop active tasks first',
-          );
-        const branch = h.grant(p);
-        if (branch) {
-          this.bind(p.session, branch);
-          this.audit('shared', item.digest, 'handoff', { session: p.session });
-        }
-        return { ok: true };
-      }
-      default:
-        throw new Error('Unknown conversation action');
-    }
+  conversation(action, p) {
+    return conversationAction(this, action, p);
   }
   async close() {
     this.closed = true;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import { fixture, port } from './fixture.mjs';
-import { inspectGit } from '../src/jobs.mjs';
+import { inspectGit } from '../src/execution/jobs.mjs';
 
 test('shell jobs validate input and support output, nonzero exit, timeout and stop', async (t) => {
   const { w, write } = await fixture(t);

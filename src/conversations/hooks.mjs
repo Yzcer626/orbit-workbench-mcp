@@ -1,0 +1,113 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { ensure, load, save, uid } from '../common.mjs';
+import { projectState } from '../startup/config.mjs';
+import { sourcePath, nativeId, coversTranscript, transcriptKey } from './transcripts.mjs';
+
+const eventName = (event) => event.hookEventName || event.eventName || event.eventType;
+function workspace(event) {
+  const paths = event.workspacePaths;
+  ensure(
+    Array.isArray(paths) && paths.length === 1 && path.isAbsolute(paths[0]),
+    'Hook workspace mismatch',
+  );
+  return fs.realpathSync.native(paths[0]);
+}
+function activity(event) {
+  const name = eventName(event);
+  ensure(['SessionStart', 'PreInvocation', 'Stop'].includes(name), 'Unsupported hook event');
+  if (event.rootConversationId && event.rootConversationId !== event.conversationId) return false;
+  if (name === 'PreInvocation' && event.invocationNum !== 0) return false;
+  const { conversationId, transcriptPath } = event;
+  ensure(
+    conversationId && path.isAbsolute(transcriptPath) && nativeId(transcriptPath) === conversationId,
+    'Hook ID mismatch',
+  );
+  return true;
+}
+// A hook is a refresh hint, not authorization. Never persist hook stdin (it can
+// contain prompts) or use it to add a directory to the operator's allowlist.
+export function signalHistory(cfg, host, event) {
+  if (!activity(event)) return;
+  ensure(workspace(event) === cfg.root, 'Hook workspace mismatch');
+  notifyHistory(cfg, host, event);
+}
+function notifyHistory(cfg, host, event) {
+  const { conversationId, transcriptPath: file } = event;
+  const start = eventName(event) !== 'Stop';
+  const sources = load(path.join(cfg.state, 'conversations.json'), {}).sources || [];
+  const source = sources.find((s) => {
+    if (s.host !== host) return false;
+    try {
+      return coversTranscript(cfg, s, conversationId, file);
+    } catch {
+      // A disconnected drive or deleted log must not mask other sources.
+      return false;
+    }
+  });
+  ensure(source, 'Connect the source in the local console first');
+  if (!start || fs.existsSync(file)) ensure(sourcePath(cfg, file) === file, 'Source path changed');
+  const hintFile = path.join(cfg.state, 'refresh.json');
+  const hint = { revision: uid(), source: source.id, key: transcriptKey(cfg, host, file) };
+  // A background Stop must not steal focus, even if it arrives before Orbit polls.
+  const focus = host === 'app' && start ? hint : load(hintFile, {}).focus;
+  save(hintFile, { ...hint, focus });
+}
+async function readEvent() {
+  let text = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) {
+    text += chunk;
+    ensure(text.length <= 1024 * 1024, 'Hook payload too large');
+  }
+  try {
+    const event = JSON.parse(text);
+    // Host examples use ~/ and forward slashes even for local log paths.
+    if (typeof event.transcriptPath === 'string') {
+      const file = event.transcriptPath;
+      event.transcriptPath = /^~[\\/]/.test(file)
+        ? path.join(os.homedir(), file.slice(2))
+        : path.normalize(file);
+    }
+    return event;
+  } catch {
+    throw Error('Invalid hook event');
+  }
+}
+function acknowledge(event) {
+  process.stdout.write(JSON.stringify(event && eventName(event) === 'Stop' ? { decision: 'stop' } : {}));
+}
+export async function hookInput(cfg, host) {
+  const event = await readEvent();
+  signalHistory(cfg, host, event);
+  acknowledge(event);
+}
+
+// Plugin hooks also run in unrelated projects. Never create a profile, launch a
+// service, or send a path to the panel. Unknown projects have no panel access.
+export async function pluginHook(storage) {
+  let event;
+  try {
+    event = await readEvent();
+    if (!activity(event)) return;
+    const selector = path.join(storage, 'panel.json');
+    if (event.workspacePaths?.length !== 1) {
+      if (eventName(event) !== 'Stop') save(selector, {});
+      return;
+    }
+    const root = workspace(event);
+    const state = projectState(storage, root);
+    const projectId = path.basename(state);
+    if (eventName(event) !== 'Stop') {
+      const paired = fs.existsSync(path.join(state, 'panel.json'));
+      save(selector, paired ? { projectId, native: event.conversationId.slice(0, 8) } : {});
+    }
+    if (fs.existsSync(path.join(state, 'conversations.json')))
+      notifyHistory({ root, state, projectId }, 'app', event);
+  } catch {
+    // Missing, unapproved or unrelated transcripts must never interrupt the host.
+  } finally {
+    acknowledge(event);
+  }
+}

@@ -7,9 +7,9 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { channel } from '../plugins/antigravity/channel.js';
-import { launch } from '../src/browser.mjs';
-import { base, configure } from '../src/config.mjs';
-import { serve } from '../src/http.mjs';
+import { launch } from '../src/execution/browser.mjs';
+import { base, configure } from '../src/startup/config.mjs';
+import { serve } from '../src/transport/http.mjs';
 import { load, save, token } from '../src/common.mjs';
 import { Workbench } from '../src/workbench.mjs';
 import { fixture, port } from './fixture.mjs';
@@ -165,6 +165,7 @@ test('only a locally confirmed view can dispatch console requests; codes, replay
     401,
   );
   assert.ok((await tab.send({ ...request, path: 'panel', data: { offer: true } })).locked);
+  assert.ok((await tab.send({ ...request, path: 'jobs', data: { command: 'node --version' } })).locked);
   const model = await client.callTool({ name: 'orbit_workbench', arguments: { ...request, code } });
   assert.doesNotMatch(JSON.stringify(model), /private operation|binding|approved/);
   assert.equal((await w.review(proposed.id)).status, 'pending');
@@ -271,6 +272,8 @@ test('plugin folder selection is native, bound to the confirmed view and mode, a
   assert.match((await tab.send(pick)).error, /already selected/);
   selected = storage;
   assert.match((await tab.send(pick)).error, /separate project/);
+  selected = base;
+  assert.equal((await tab.send(pick)).data.overlapsOrbit, true);
   selected = root;
   const choose = async () => {
     const { data } = await tab.send(pick);
@@ -429,7 +432,7 @@ test(
     const code = await frame.locator('.pair-code').innerText();
     assert.ok((await post({ code })).linked);
     const check = async () => {
-      await frame.locator('[data-tab=connect]').click();
+      await frame.getByRole('button', { name: 'Connections', exact: true }).click();
       const row = frame.locator('.endpoint');
       assert.equal(await row.locator('code').innerText(), service.auth.resource.href);
       await row.evaluate(() => {
@@ -503,7 +506,7 @@ test(
       const admin = await browser.newPage();
       admin.setDefaultTimeout(5000);
       await admin.goto(cfg.admin + '/#' + service.key);
-      await admin.locator('[data-tab=connect]').click();
+      await admin.getByRole('button', { name: '连接客户端', exact: true }).click();
       await admin.getByRole('button', { name: '授权插件控制台' }).click();
       const code = await frame.locator('.pair-code').innerText();
       assert.match(code, /^\d{8}$/);
@@ -511,7 +514,7 @@ test(
       await admin.locator('dialog').getByRole('button', { name: '授权插件控制台' }).click();
       await admin.getByText('插件控制台已授权').waitFor();
       await frame.getByText('private change', { exact: true }).waitFor();
-      assert.equal(await frame.locator('[data-tab]').count(), 10);
+      assert.equal(await frame.locator('[data-tab]').count(), 6);
       assert.equal(await frame.locator('body').evaluate((b) => b.scrollWidth <= innerWidth), true);
       await button('核对').first().click();
       await frame.locator('.diff').filter({ hasText: 'private change body' }).waitFor();
@@ -526,7 +529,12 @@ test(
       await frame.locator('article .pill.denied').waitFor();
       assert.equal((await w.review(denied.id)).status, 'denied');
       assert.equal(w.jobs.list().length, 0);
+      await button('任务监控').click();
+      await frame.getByText('暂无执行任务').waitFor();
+      assert.equal(await button('运行命令').count(), 0);
       await button('切换工作区').click();
+      const folderIcon = frame.locator('.workspace-current summary > svg:first-child');
+      assert.equal(await folderIcon.evaluate((node) => getComputedStyle(node).transform), 'none');
       const picker = button('选择本地文件夹');
       await picker.click();
       await frame.locator('dialog button.primary[aria-busy=false]').waitFor();
@@ -568,16 +576,17 @@ test(
       await button('极速模式').waitFor();
       assert.equal(w.permissions.resolve().mode, 'turbo');
       await frame.locator('[data-tab=settings]').click();
-      await frame.locator('#permission-settings summary').click();
       await frame.getByLabel('全局权限预设', { exact: true }).selectOption('review');
-      await button('应用').click();
       await button('审批模式').waitFor();
       assert.equal(w.permissions.resolve().mode, 'review');
       await frame.getByLabel('语言').selectOption('en');
       await frame.getByLabel('Language').waitFor();
       await locale('zh-CN');
-      assert.doesNotMatch(await frame.locator('body').innerText(), /\p{Script=Han}/u);
-      await frame.locator('[data-tab=connect]').click();
+      const settings = await frame.locator('body').innerText();
+      assert.match(settings, /Language\n中文\nEnglish/);
+      assert.doesNotMatch(settings.replace('Language\n中文\nEnglish', ''), /\p{Script=Han}/u);
+      await frame.locator('[data-tab=home]').click();
+      await button('Connections').click();
       await button('Disconnect plugin').click();
       await frame.locator('dialog').getByRole('button', { name: 'Disconnect plugin' }).click();
       await frame.locator('#gate').waitFor();

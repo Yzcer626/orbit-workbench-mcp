@@ -1,5 +1,6 @@
-import { translator } from './i18n.js';
+import { translator } from '../shared/i18n/index.js';
 
+export const modal = document.querySelector('dialog');
 export let t, modes;
 export function setLocale(locale) {
   t = translator(locale);
@@ -8,12 +9,11 @@ export function setLocale(locale) {
 }
 setLocale(document.documentElement.lang);
 const symbols = {
+  folder: 'M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20',
   home: 'M3 11 12 3l9 8m-16-2v12h5v-7h4v7h5V9',
   chat: 'M3 4h18v13H9l-6 4z M7 9h10M7 13h6',
   reviews: 'M4 3h16v18H4z M8 8h8m-8 4h4m-4 4h4m3-1 2 2 4-6',
-  jobs: 'M2 4h20v16H2z M6 9l3 3-3 3m6 0h5',
-  notes: 'M5 2h10l4 4v16H5z M14 2v6h5m-10 4h6m-6 4h6',
-  qa: 'M3 4h18v13H3z M8 21h8m-4-4v4M7 10l3 3 6-6',
+  jobs: 'M6 4l13 8-13 8z',
   history: 'M3 4v6h6 M3 10a9 9 0 1 1 1 7m8-10v6l4 2',
   activity: 'M2 12h5l3-8 4 16 3-8h5',
   settings:
@@ -165,7 +165,7 @@ export function controlGroup(symbol, title, actions, ...items) {
 // Preserve expanded settings across a state refresh, but not across page changes.
 export function section(id, title, body, status) {
   const heading = [el('span', 'grow', title), status, icon('chevron')];
-  const node = group(heading, body, document.getElementById(id)?.open);
+  const node = group(heading, body, document.getElementById(id)?.hasAttribute('open'));
   node.id = id;
   return node;
 }
@@ -253,4 +253,47 @@ export function permissionMenu(root, p, choose) {
     }
   };
   return close;
+}
+
+export const badge = (s) => pill(t.value('status', s), s);
+export const dateTime = (value) => new Date(value).toLocaleString(t.locale);
+export const time = (value) => new Date(value).toLocaleTimeString(t.locale);
+export function reviewTitle(r) {
+  if (r.kind === 'read') return t.value('reader', r.title);
+  if (r.kind === 'git') return 'Git · ' + t.value('action', r.title.split(' · ')[1]);
+  if (r.kind === 'browser') return t('qa') + ' · ' + r.title.split(' · ')[1];
+  if (r.kind === 'worktree') return t('worktreeTitle');
+  if (r.restoreId) return t('restoreTitle', { id: r.restoreId });
+  if (r.importPath) return t('importTitle', { path: r.importPath });
+  return r.title;
+}
+export function diff(text) {
+  const parts = text.split(/(?=^Index: |^diff --git |^={20,}$)/m);
+  const result = stack();
+  for (const part of parts) {
+    const block = el('div', 'diff');
+    let left = 0,
+      right = 0;
+    for (const line of part.split('\n')) {
+      const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+      if (h) {
+        left = +h[1];
+        right = +h[2];
+      }
+      const added = line.startsWith('+') && !line.startsWith('+++ '),
+        removed = line.startsWith('-') && !line.startsWith('--- '),
+        both = line.startsWith(' ');
+      block.append(
+        el(
+          'div',
+          added ? 'plus' : removed ? 'minus' : '',
+          el('span', '', left && (removed || both) ? left++ : ''),
+          el('span', '', right && (added || both) ? right++ : ''),
+          el('span', '', line || ' '),
+        ),
+      );
+    }
+    result.append(group(part.match(/^(?:Index: |\+\+\+ )(.+)$/m)?.[1] || t('diff'), block, true));
+  }
+  return result;
 }

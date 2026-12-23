@@ -6,12 +6,12 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { fixture } from './fixture.mjs';
 import { load, save } from '../src/common.mjs';
-import { configure } from '../src/config.mjs';
-import { serve } from '../src/http.mjs';
+import { configure } from '../src/startup/config.mjs';
+import { serve } from '../src/transport/http.mjs';
 import { Workbench } from '../src/workbench.mjs';
-import { endpointFile, readEndpoint } from '../src/endpoint.mjs';
-import { connectFunnel } from '../src/funnel.mjs';
-import { launch as launchBrowser } from '../src/browser.mjs';
+import { endpointFile, readEndpoint } from '../src/transport/endpoint.mjs';
+import { connectFunnel as connect } from '../src/transport/funnel.mjs';
+import { launch as launchBrowser } from '../src/execution/browser.mjs';
 
 test('per-project seed, tray URL and live sign-in setting survive restart independently of grants', async (t) => {
   const { w, cfg } = await fixture(t);
@@ -70,6 +70,8 @@ test('per-project seed, tray URL and live sign-in setting survive restart indepe
 });
 
 const origin = 'https://orbit.example.ts.net';
+const connectFunnel = (cfg, options) =>
+  connect(cfg, { resolveCli: () => 'tailscale', startClient: null, ...options });
 function status(name = 'Orbit.Example.ts.net.', state = 'Running') {
   return { stdout: JSON.stringify({ BackendState: state, Self: { DNSName: name } }) };
 }
@@ -161,6 +163,30 @@ test('automatic first-run setup opens only Tailscale approvals and waits for the
   assert.equal(session.error, undefined);
 });
 
+test('a cold Tailscale service starts once and can take time to accept CLI requests', async (t) => {
+  const { cfg } = await fixture(t, { funnel: true, publicOrigin: origin });
+  const startClient = t.mock.fn(() => true);
+  let probes = 0;
+  const session = await connectFunnel(cfg, {
+    startClient,
+    browser: assert.fail,
+    spawnInstaller: assert.fail,
+    run: async (_cli, [cmd]) => {
+      assert.equal(startClient.mock.callCount(), 1);
+      if (cmd === 'funnel') return { stdout: 'null' };
+      if (++probes === 1) throw new Error('service not ready');
+      return status();
+    },
+    launch: (_cli, [cmd]) => {
+      assert.equal(cmd, 'funnel');
+      return proxy((child) => child.stdout.write(origin + '/\n'));
+    },
+  });
+  t.after(() => session.close?.());
+  assert.equal(session.error, undefined);
+  assert.equal(probes, 2);
+});
+
 test('Funnel waits for Tailscale startup and the current node name after login', async (t) => {
   const { cfg } = await fixture(t, { funnel: true, publicOrigin: origin });
   const states = [status('', 'NoState'), status('', 'NeedsLogin'), status('', 'Starting'), status()];
@@ -221,7 +247,7 @@ test('offline, declined, timed out or renamed Funnel never overwrites a project 
   save(cfg.filename, raw);
   const skip = t.mock.fn(assert.fail);
   for (const extra of [{ funnel: false }, { publicOrigin: 'https://custom.example.org' }])
-    assert.equal(await connectFunnel({ ...cfg, ...extra }, { run: skip }), undefined);
+    assert.equal(await connectFunnel({ ...cfg, ...extra }, { run: skip, startClient: skip }), undefined);
   assert.equal(skip.mock.callCount(), 0);
   const missing = async () => {
     throw Object.assign(new Error(), { code: 'ENOENT' });
@@ -328,7 +354,7 @@ test(
       });
       t.after(() => service.close());
       await page.goto(cfg.admin + '/#' + service.key);
-      await page.locator('[data-tab=connect]').click();
+      await page.getByRole('button', { name: '连接客户端', exact: true }).click();
       const row = page.locator('.endpoint');
       const url = service.auth.resource.href;
       assert.equal(await row.locator('code').innerText(), url);

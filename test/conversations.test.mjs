@@ -8,10 +8,10 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fixture, port } from './fixture.mjs';
 import { Workbench } from '../src/workbench.mjs';
-import { base, configure } from '../src/config.mjs';
+import { base, configure } from '../src/startup/config.mjs';
 import { pause, uid, load } from '../src/common.mjs';
-import { serve } from '../src/http.mjs';
-import { launch } from '../src/browser.mjs';
+import { serve } from '../src/transport/http.mjs';
+import { launch } from '../src/execution/browser.mjs';
 const json = (row) => JSON.stringify(row) + '\n';
 const turn = (i, content) =>
   json({
@@ -256,7 +256,7 @@ test('Antigravity public tools only expose summaries and never use the admin key
 
 test('authorized hook signals refresh only, does not grant a new source or store events; manual fork labels need two IDs', async (t) => {
   const { file, h, thread, cfg, w, connect, root } = await example(t);
-  const { signalHistory } = await import('../src/hooks.mjs');
+  const { signalHistory } = await import('../src/conversations/hooks.mjs');
   const id = uid();
   const other = path.join(connect.path, id, '.system_generated', 'logs', 'transcript.jsonl');
   fs.mkdirSync(path.dirname(other), { recursive: true });
@@ -282,7 +282,7 @@ test('authorized hook signals refresh only, does not grant a new source or store
 
 test('App activity selects only authorized workspace logs, once, independently of task bindings', async (t) => {
   const { file, h, thread, cfg, w, connect, root } = await example(t);
-  const { signalHistory } = await import('../src/hooks.mjs');
+  const { signalHistory } = await import('../src/conversations/hooks.mjs');
   h.remove(thread.source);
   assert.deepEqual(h.connect({ ...connect, activityOnly: true }).items, []);
   const copy = h.importCopy({ title: 'Manual', text: 'local' });
@@ -423,7 +423,7 @@ test(
   { skip: process.env.ORBIT_BROWSER_TEST !== '1' },
   async (t) => {
     const { w, h, thread, connect, file, cfg } = await example(t);
-    const { signalHistory } = await import('../src/hooks.mjs');
+    const { signalHistory } = await import('../src/conversations/hooks.mjs');
     h.remove(thread.source);
     const service = await serve(w);
     t.after(() => service.close());

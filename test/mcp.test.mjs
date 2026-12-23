@@ -8,10 +8,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fixture } from './fixture.mjs';
-import { serve } from '../src/http.mjs';
-import { launch } from '../src/browser.mjs';
+import { serve } from '../src/transport/http.mjs';
+import { launch } from '../src/execution/browser.mjs';
 import { token } from '../src/common.mjs';
-import { base } from '../src/config.mjs';
+import { base } from '../src/startup/config.mjs';
 
 const newClient = () => new Client({ name: 'orbit-test', version: '1.0.0' });
 async function start(t, opts) {
@@ -80,7 +80,7 @@ test('Streamable HTTP client → review → local approval → file → restore,
   await admin('auth/reset', 'POST');
   assert.equal((await fetch(endpoint, { headers: { Authorization: `Bearer ${value}` } })).status, 401);
 });
-test('MCP and console run the same shell job under the live global policy', async (t) => {
+test('MCP starts jobs under the live policy; the console can monitor but not submit commands', async (t) => {
   const { cfg, admin, w } = await start(t);
   const { endpoint } = await (await admin('state')).json();
   const { value } = await (await admin('auth/local', 'POST')).json();
@@ -102,7 +102,7 @@ test('MCP and console run the same shell job under the live global policy', asyn
     true,
   );
   assert.equal((await admin('recipes/test', 'POST')).status, 404);
-  assert.equal((await admin('jobs', 'POST', { command, approved: true })).status, 400);
+  assert.equal((await admin('jobs', 'POST', { command, approved: true })).status, 404);
   assert.equal((await fetch(cfg.issuer + '/api/permissions', { method: 'POST' })).status, 404);
   assert.equal((await fetch(cfg.admin + '/api/permissions', { method: 'POST' })).status, 401);
   const review = await call('job_start', { command });
@@ -115,18 +115,19 @@ test('MCP and console run the same shell job under the live global policy', asyn
   assert.match(logs.log, /v\d+\./);
   assert.equal((await admin('permissions', 'POST', { scope: 'global', mode: 'turbo' })).status, 200);
   assert.equal((await call('project_info')).permissions.mode, 'turbo');
-  assert.equal((await admin('jobs', 'POST', { command, expectedMode: 'review' })).status, 400);
+  assert.equal((await admin('jobs', 'POST', { command })).status, 404);
   const turbo = await call('job_start', { command: 'node -e "console.log(40 + 2)"', timeoutSec: 5 });
   assert.equal(turbo.status, 'done');
   assert.match((await call('job_logs', { id: turbo.result.jobId, waitSeconds: 5 })).log, /42/);
-  const local = await (await admin('jobs', 'POST', { command })).json();
-  assert.equal((await w.jobs.logs(local.result.jobId, 5)).status, 'passed');
+  const local = await (await admin(`jobs/${turbo.result.jobId}`)).json();
+  assert.equal(local.status, 'passed');
+  assert.match(local.log, /42/);
   assert.equal(w.reviews.size, 1);
   assert.equal((await admin('permissions', 'POST', { scope: 'global', mode: 'review' })).status, 200);
-  const pending = await (await admin('jobs', 'POST', { command })).json();
+  const pending = await call('job_start', { command });
   assert.equal(pending.status, 'pending');
   await admin(`reviews/${pending.id}/deny`, 'POST');
-  assert.equal(w.jobs.list().length, 3);
+  assert.equal(w.jobs.list().length, 2);
 });
 
 async function authorization(endpoint, admin) {

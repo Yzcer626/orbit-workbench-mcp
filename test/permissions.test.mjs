@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fixture, port } from './fixture.mjs';
 import { Workbench } from '../src/workbench.mjs';
-import { configure } from '../src/config.mjs';
+import { configure } from '../src/startup/config.mjs';
 import { pause, save } from '../src/common.mjs';
-import { serve } from '../src/http.mjs';
+import { serve } from '../src/transport/http.mjs';
 const mode = (w, mode) => w.updatePolicy({ scope: 'global', mode });
 const version = { command: 'node --version' };
 

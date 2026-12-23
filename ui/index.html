@@ -4,15 +4,28 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Orbit</title>
-    <link rel="icon" href="/orbit.svg" />
+    <link rel="icon" href="/orbit.ico" />
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg" />
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body class="console">
     <header>
-      <img src="/orbit.svg" width="24" height="24" alt="" /><b>Orbit</b><span class="divider">/</span
-      ><button id="switch-workspace" aria-haspopup="dialog"><strong id="project"></strong>▾</button>
-      <div class="spacer"></div>
+      <div class="brand" role="img" aria-label="Orbit">
+        <img src="/orbit.svg" width="24" height="24" alt="" />
+        <svg viewBox="0 0 90 32" aria-hidden="true" fill-rule="evenodd">
+          <path d="M14 3a14 14 0 1 0 0 28 14 14 0 1 0 0-28Zm0 5.5a8.5 8.5 0 1 1 0 17 8.5 8.5 0 1 1 0-17Z" />
+          <path d="M31 30.5V10h5.2v3.5c1.3-2.6 3.7-4 7-4V15c-4.4 0-6.8 2.1-6.8 6.6v8.9Z" />
+          <path
+            d="M45.5 2H51v10a9 9 0 0 1 6.5-2.5c5.8 0 10 4.6 10 10.7S63 31 56.5 31s-11-4.5-11-11Zm11 12.5a5.75 5.75 0 1 0 0 11.5 5.75 5.75 0 1 0 0-11.5Z"
+          />
+          <path
+            d="M70.5 10H76v20.5h-5.5ZM80 5l5.4-1.5V10H90v4.7h-4.6v8.4c0 2.3 1.1 2.9 4.6 2.6v4.8c-6.8 1-10-1.2-10-7.3Z"
+          />
+          <circle cx="73.25" cy="4" r="3.3" fill="var(--accent)" />
+        </svg>
+      </div>
+      <button id="switch-workspace" aria-haspopup="dialog"><strong id="project"></strong></button>
       <span id="live" role="status"></span>
     </header>
     <div id="offline" role="alert" hidden></div>

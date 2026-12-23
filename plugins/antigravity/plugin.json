@@ -3,5 +3,5 @@
   "name": "orbit-workbench",
   "displayName": "Orbit Workbench",
   "description": "Review changes, manage permissions and work with Orbit conversations inside Antigravity. Requires local authorization.",
-  "version": "2.4.0"
+  "version": "2.4.1"
 }

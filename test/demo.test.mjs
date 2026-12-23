@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fixture, port } from './fixture.mjs';
-import { base } from '../src/config.mjs';
-import { launch } from '../src/browser.mjs';
-import { serve } from '../src/http.mjs';
+import { base } from '../src/startup/config.mjs';
+import { launch } from '../src/execution/browser.mjs';
+import { serve } from '../src/transport/http.mjs';
 import { pause } from '../src/common.mjs';
 const browser = { skip: process.env.ORBIT_BROWSER_TEST !== '1' };
 
@@ -101,8 +101,31 @@ test(
   },
 );
 
+test('touch and keyboard help on a narrow dashboard without a mouse', browser, async (t) => {
+  const { w, cfg } = await fixture(t);
+  const service = await serve(w);
+  t.after(() => service.close());
+  const b = await launch('auto');
+  t.after(() => b.close());
+  const page = await b.newPage({ hasTouch: true, viewport: { width: 360, height: 640 } });
+  page.setDefaultTimeout(5000);
+  await page.goto(cfg.admin + '/#' + service.key);
+  const help = page.locator('.overview .help').first();
+  const tip = page.getByRole('tooltip');
+  await help.tap();
+  await tip.waitFor();
+  await help.tap();
+  await tip.waitFor({ state: 'hidden' });
+  await help.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await tip.waitFor();
+  await page.keyboard.press('Escape');
+  await tip.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+});
+
 test('real console: keyboard, global modes, fork and responsive navigation', browser, async (t) => {
-  const { w, cfg, folder } = await fixture(t);
+  const { w, cfg, folder } = await fixture(t, { browserOrigins: ['http://127.0.0.1:4320'] });
   const file = path.join(folder, 'transcript.jsonl');
   fs.writeFileSync(
     file,
@@ -132,7 +155,7 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
         document.getElementById('folder').textContent = 'D:\\Projects\\Counter';
         document.getElementById('project').textContent = 'Counter';
       });
-      await page.screenshot({ path: 'docs/orbit-v2.png' });
+      await page.screenshot({ path: '.playwright/permissions-menu.png' });
     }
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('Enter');
@@ -164,30 +187,65 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
       title: 'Review a file with long lines',
       operations: [{ kind: 'create', path: 'long.txt', text: 'X'.repeat(8000) }],
     });
+    w.browser({ url: 'http://127.0.0.1:4320' });
     await page.getByRole('button', { name: '刷新', exact: true }).click();
+    const mainTabs = ['home', 'chat', 'reviews', 'jobs', 'history', 'settings'];
+    assert.deepEqual(
+      await page.locator('#nav button').evaluateAll((bs) => bs.map((b) => b.dataset.tab)),
+      mainTabs,
+    );
+    const sub = (name) => page.locator('.subnav').getByRole('button', { name, exact: true });
+    await page.locator('[data-tab=reviews]').click();
+    await sub('文件变更').click();
+    await page.locator('.diff').filter({ hasText: 'long.txt' }).waitFor();
+    assert.equal(await page.locator('.list .item').count(), 1);
+    await sub('待审批').click();
+    assert.equal(await page.locator('.list .item').count(), 2);
+    await sub('命令').click();
+    await page.locator('.empty').waitFor();
+    await sub('浏览器测试').click();
+    await page.reload();
+    await page.locator('[data-tab=reviews][aria-current=page]').waitFor();
+    await page.locator('.subnav [aria-pressed=true]').filter({ hasText: '浏览器测试' }).waitFor();
+    assert.equal(await page.locator('.list .item').count(), 1);
+    await page.locator('article pre').filter({ hasText: '127.0.0.1:4320' }).waitFor();
+    await page.locator('[data-tab=home]').click();
+    await page.getByRole('button', { name: '连接客户端', exact: true }).click();
+    await page.getByRole('button', { name: '返回概览' }).click();
+    await page.locator('.overview').waitFor();
     async function checkLayout(lang) {
+      const en = lang === 'en';
       for (const size of [
         { width: 360, height: 640 },
         { width: 1200, height: 720 },
       ]) {
         await page.setViewportSize(size);
-        for (const tab of [
-          'home',
-          'chat',
-          'reviews',
-          'jobs',
-          'notes',
-          'history',
-          'qa',
-          'activity',
-          'settings',
-          'connect',
+        for (const [tab, child] of [
+          ['home'],
+          ['home', en ? 'Connections' : '连接客户端'],
+          ['chat'],
+          ['chat', en ? 'Notes & reports' : '笔记与报告'],
+          ['reviews'],
+          ['reviews', en ? 'Browser QA' : '浏览器测试'],
+          ['jobs'],
+          ['history'],
+          ['history', en ? 'Activity' : '操作记录'],
+          ['settings'],
         ]) {
-          await page.locator(`[data-tab=${tab}]`).click();
-          await page.waitForTimeout(80);
+          const target = !child
+            ? page.locator(`[data-tab=${tab}]`)
+            : tab === 'home'
+              ? page.getByRole('button', { name: child, exact: true })
+              : sub(child);
+          await target.click();
+          await target.and(page.locator('[aria-busy=true]')).waitFor({ state: 'hidden' });
+          assert.equal(await page.locator('#nav [aria-current=page]').getAttribute('data-tab'), tab);
+          if (child && tab !== 'home') assert.equal(await sub(child).getAttribute('aria-pressed'), 'true');
           const text = await page.locator('body').innerText();
-          if (lang === 'en') assert.doesNotMatch(text, /\p{Script=Han}/u, tab);
-          else
+          if (lang === 'en') {
+            const content = tab === 'settings' ? text.replace('Language\n中文\nEnglish', '') : text;
+            assert.doesNotMatch(content, /\p{Script=Han}/u, tab);
+          } else
             assert.doesNotMatch(
               text,
               /Global permission preset|Approval mode|Fork Conversation|Forked from|Continue in Gemini Web|Browser QA|Local Console|Loopback|Language|This Conversation|Turbo|\b(?:user|assistant|pending|applied|global|project trust)\b/,
@@ -203,13 +261,21 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
     }
     await checkLayout('zh-CN');
     await page.locator('[data-tab=settings]').click();
-    await page.getByLabel('主题').selectOption('light');
+    const themes = page.getByRole('radiogroup', { name: '主题' });
+    const system = themes.getByRole('radio', { name: '跟随系统' });
+    assert.ok(await system.isChecked());
+    await system.press('ArrowRight');
+    assert.ok(await themes.getByRole('radio', { name: '浅色' }).isChecked());
+    await themes.getByRole('radio', { name: '深色' }).check();
+    assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+    await themes.getByRole('radio', { name: '浅色' }).check();
     await page.getByLabel('语言').selectOption('en');
     await page.getByLabel('Language').waitFor();
     await page.reload();
     await page.locator('html[lang="en"][data-theme="light"] #permissions>button').waitFor();
     await page.getByLabel('Language').waitFor();
     assert.equal(await page.getByLabel('Language').inputValue(), 'en');
+    assert.ok(await page.getByRole('radio', { name: 'Light' }).isChecked());
     await page.getByRole('button', { name: 'About MCP auto-reconnect' }).hover();
     assert.match(await page.getByRole('tooltip').innerText(), /after a restart/);
     await page.locator('[data-tab=chat]').click();
@@ -242,7 +308,7 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
 });
 
 test(
-  'console: submit a command for approval, then enable global Turbo and run without another review',
+  'task monitor: review, filter, follow live output and stop a client task at 360px',
   browser,
   async (t) => {
     const { w, cfg } = await fixture(t);
@@ -253,15 +319,17 @@ test(
     const page = await b.newPage({ viewport: { width: 1100, height: 750 } });
     page.setDefaultTimeout(5000);
     const button = (name) => page.getByRole('button', { name, exact: true });
-    const submit = async (line, action) => {
-      await page.locator('[data-tab=jobs]').click();
-      await button('运行命令').click();
-      await page.getByLabel('命令', { exact: true }).fill(line);
-      await button(action).click();
-    };
+    const nav = page.locator('[data-tab=jobs]');
     await page.goto(cfg.admin + '/#' + service.key);
+    await nav.click();
+    await page.getByText('暂无执行任务').waitFor();
+    assert.equal(await button('运行命令').count(), 0);
+    assert.equal(await page.locator('#content input').count(), 0);
+    w.openSession('test-client', 'Gemini OAuth');
     const first = `node -e "console.log('first')"`;
-    await submit(first, '提交审批');
+    w.run({ command: first }, 'test-client');
+    await button('刷新').click();
+    await page.locator('[data-tab=reviews]').click();
     await page.locator('article pre').filter({ hasText: first }).waitFor();
     assert.equal(w.jobs.list().length, 0);
     await button('批准此次操作').click();
@@ -271,7 +339,6 @@ test(
       .filter({ hasText: /本机审批.*first/s })
       .waitFor();
     await page.locator('[data-tab=settings]').click();
-    await page.locator('#permission-settings summary').click();
     const preset = page.getByLabel('全局权限预设', { exact: true });
     assert.deepEqual(await preset.locator('option').allTextContents(), [
       '极速模式',
@@ -279,15 +346,45 @@ test(
       '审批模式',
     ]);
     await preset.selectOption('turbo');
-    await button('应用').click();
+    assert.equal(await preset.inputValue(), 'review');
     await button('开启极速模式').click();
     await button('极速模式').waitFor();
-    await submit('node --version', '运行');
+    const failed = w.run({ command: 'node -e "process.exit(7)"' }, 'test-client');
+    await w.jobs.logs(failed.result.jobId, 5);
+    const running = w.run(
+      { command: `node -e "setInterval(()=>console.log(12345), 300)"`, timeoutSec: 45 },
+      'test-client',
+    );
+    await button('刷新').click();
+    await nav.click();
+    await nav.locator('.pill').filter({ hasText: '1' }).waitFor();
+    await button('已完成').click();
+    await page.getByRole('button', { name: '已完成', pressed: true }).waitFor();
+    await page.locator('.list').getByText(first).waitFor();
+    assert.equal(await page.locator('.list .item').count(), 1);
+    await button('失败').click();
+    await page.locator('article').getByText('退出码 7').waitFor();
+    await page.locator('.subnav button').filter({ hasText: '运行中' }).click();
     await page
-      .locator('article pre')
-      .filter({ hasText: /无需审批.*v\d+/s })
+      .locator('article pre[data-job]')
+      .filter({ hasText: /无需审批.*12345/s })
       .waitFor();
-    assert.equal(w.jobs.list().length, 2);
+    await page.getByText('执行详情').click();
+    await page.locator('article').getByText('Gemini OAuth').waitFor();
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.locator('.list').getByRole('button', { name: '停止' }).click();
+    await page.locator('dialog pre').filter({ hasText: 'setInterval' }).waitFor();
+    await button('取消').click();
+    assert.equal(w.jobs.get(running.result.jobId).status, 'running');
+    await page.locator('.list .item').click();
+    await page.locator('article').getByRole('button', { name: '停止' }).click();
+    await page.locator('dialog').getByRole('button', { name: '停止' }).click();
+    await nav.locator('.pill').waitFor({ state: 'detached' });
+    await button('全部').click();
+    await page.locator('.list').getByText('已停止').waitFor();
+    assert.ok(await page.locator('#content').evaluate((n) => n.scrollWidth <= n.clientWidth));
+    assert.equal(w.jobs.get(running.result.jobId).status, 'stopped');
+    assert.equal(w.jobs.list().length, 3);
     assert.equal(w.reviews.size, 1);
   },
 );

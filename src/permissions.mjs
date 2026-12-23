@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { ensure, load, save } from './common.mjs';
-import { en } from '../ui/locales/en.js';
+import { en } from '../shared/i18n/en.js';
 
 const mode = z.enum(['review', 'sandbox', 'turbo']);
 const policy = z.strictObject({ version: z.literal(2), mode });

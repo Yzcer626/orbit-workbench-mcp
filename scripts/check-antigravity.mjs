@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { base } from '../src/config.mjs';
+import { base } from '../src/startup/config.mjs';
 
 assert.equal(process.platform, 'win32');
 let hits = 0;
@@ -28,7 +28,7 @@ try {
         '-NoProfile',
         '-NonInteractive',
         '-File',
-        path.join(base, 'scripts', 'antigravity.ps1'),
+        path.join(base, 'platform', 'windows', 'antigravity.ps1'),
         '-OrbitPanel',
         '-ReuseTab',
         '-SmokePort',

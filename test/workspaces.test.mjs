@@ -1,16 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { fixture } from './fixture.mjs';
+import { base } from '../src/startup/config.mjs';
 import { Workbench } from '../src/workbench.mjs';
-import { serve } from '../src/http.mjs';
-import { launch } from '../src/browser.mjs';
-import { pinnedProfile } from '../src/startup.mjs';
-import { readEndpoint } from '../src/endpoint.mjs';
-import { save } from '../src/common.mjs';
+import { serve } from '../src/transport/http.mjs';
+import { launch } from '../src/execution/browser.mjs';
+import { pinnedProfile } from '../src/startup/startup.mjs';
+import { readEndpoint } from '../src/transport/endpoint.mjs';
+import { inside, save } from '../src/common.mjs';
+import { workspaceFolder } from '../src/workspace/workspaces.mjs';
 
 async function pair(t, extra) {
   const f = await fixture(t, extra);
@@ -38,11 +41,66 @@ async function pair(t, extra) {
   return { ...f, service, next, input, request };
 }
 
+test('workspace path checks require an existing directory and never create or switch projects', async (t) => {
+  const { cfg, service, folder, next, request, storage } = await pair(t);
+  const missing = path.join(folder, 'missing');
+  const pick = (root) => request('workspaces/pick', { root });
+  for (const [root, message] of [
+    ['../unsafe', /absolute/],
+    [missing, /Folder not found/],
+    [cfg.filename, /Expected a directory/],
+    [folder, /state folder/],
+    [storage, /state folder/],
+    [cfg.state, /state or profiles/],
+    [cfg.root, /already selected/],
+  ]) {
+    const response = await pick(root);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, message);
+  }
+  assert.deepEqual(await (await pick(next.root)).json(), next);
+  assert.equal(service.auth.w.cfg.root, cfg.root);
+  assert.equal(fs.existsSync(missing), false);
+  assert.equal(fs.existsSync(path.join(storage, 'data', next.projectId)), false);
+});
+
+test('workspace selection protects a custom service config outside the state folder', async (t) => {
+  const { cfg, folder, raw } = await fixture(t);
+  const target = path.join(folder, 'custom');
+  fs.mkdirSync(target);
+  const filename = path.join(target, 'service.json');
+  save(filename, raw);
+  assert.throws(() => workspaceFolder({ ...cfg, filename }, target), /Keep config outside/);
+});
+
+test('Orbit folders can be selected and keep their warning when revisited', async (t) => {
+  const { cfg, service, next, request } = await pair(t);
+  const pick = async (root) => (await request('workspaces/pick', { root })).json();
+  assert.ok(!next.overlapsOrbit);
+  const demo = await pick(path.join(base, 'demo'));
+  assert.equal(demo.overlapsOrbit, true);
+  assert.equal((await pick(base)).overlapsOrbit, true);
+  // A checkout may sit directly under the drive root, home or temp directory.
+  const parent = path.dirname(base);
+  if (
+    parent !== fs.realpathSync.native(os.homedir()) &&
+    parent !== path.parse(parent).root &&
+    !inside(parent, cfg.storage)
+  )
+    assert.equal((await pick(parent)).overlapsOrbit, true);
+  assert.equal(service.auth.w.cfg.root, cfg.root);
+  const open = ({ root, projectId }, source) =>
+    request('workspaces', { root, projectId, source, expectedMode: 'review' });
+  assert.ok((await open(demo, cfg.projectId)).ok);
+  assert.equal(service.auth.w.cfg.root, fs.realpathSync.native(path.join(base, 'demo')));
+  assert.ok((await open(cfg, demo.projectId)).ok);
+  assert.deepEqual(await (await request('workspaces')).json(), [demo]);
+});
+
 test('one live MCP connection follows the server workspace in both directions', async (t) => {
   const { cfg, service, input, next, request, w, write, storage } = await pair(t);
   assert.equal((await fetch(cfg.admin + '/api/workspaces')).status, 401);
   assert.equal((await fetch(cfg.issuer + '/api/workspaces')).status, 404);
-  assert.equal((await request('workspaces/pick', { root: '../unsafe' })).status, 400);
   assert.equal((await request('workspaces', { ...input, expectedMode: 'turbo' })).status, 400);
   assert.equal((await request('workspaces', { ...input, projectId: 'wrong' })).status, 400);
   write('which.txt', 'one');
@@ -128,11 +186,36 @@ test(
     page.setDefaultTimeout(5000);
     const button = (name) => page.getByRole('button', { name, exact: true });
     await page.goto(cfg.admin + '/#' + service.key);
+    const input = page.getByLabel('工作区路径');
+    const open = button('打开工作区');
+    await button('切换工作区').click();
+    assert.ok(await open.isDisabled());
+    await input.fill(path.join(next.root, 'missing'));
+    await page.getByText(/文件夹不存在或无法访问/).waitFor();
+    assert.ok(await open.isDisabled());
+    await input.fill(cfg.filename);
+    await input.blur();
+    await page.getByText('请选择目录。').waitFor();
+    assert.ok(await open.isDisabled());
+    const orbit = fs.realpathSync.native(base);
+    await input.fill(`"${orbit}"`);
+    await input.press('Enter');
+    await page.locator('dialog strong').getByText(orbit, { exact: true }).waitFor();
+    await page
+      .locator('dialog')
+      .getByText(/Orbit 安装目录/)
+      .waitFor();
+    assert.ok(await page.locator('dialog').evaluate((d) => d.scrollWidth <= d.clientWidth));
+    await button('取消').click();
+    assert.equal(service.auth.w.cfg.root, cfg.root);
     for (const folder of [next, cfg]) {
       await button('切换工作区').click();
       if (folder === next) {
-        await page.locator('dialog input').fill(next.root);
-        await button('打开工作区').click();
+        await input.fill(next.root);
+        await page.getByText('已找到文件夹').waitFor();
+        assert.ok(await open.isEnabled());
+        assert.equal(service.auth.w.cfg.root, cfg.root);
+        await open.click();
       } else await page.locator('.workspace-choice').click();
       await page
         .locator('dialog')
@@ -142,7 +225,7 @@ test(
       await button('打开工作区').click();
       await page.locator('#project').getByText(path.basename(folder.root), { exact: true }).waitFor();
       assert.equal(page.url(), cfg.admin + '/');
-      await page.locator('[data-tab=connect]').click();
+      await button('连接客户端').click();
       assert.equal(await page.locator('.endpoint code').innerText(), service.auth.resource.href);
     }
   },

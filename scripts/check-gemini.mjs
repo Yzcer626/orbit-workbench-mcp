@@ -2,9 +2,9 @@
 import path from 'node:path';
 import { globalMode } from '../src/permissions.mjs';
 import { parseArgs } from 'node:util';
-import { getConfig, home } from '../src/config.mjs';
-import { runningProfile } from '../src/startup.mjs';
-import { readEndpoint } from '../src/endpoint.mjs';
+import { getConfig, home } from '../src/startup/config.mjs';
+import { runningProfile } from '../src/startup/startup.mjs';
+import { readEndpoint } from '../src/transport/endpoint.mjs';
 
 async function discovery(origin, mcpPath) {
   // Keep the private console capability entirely out of this request path.

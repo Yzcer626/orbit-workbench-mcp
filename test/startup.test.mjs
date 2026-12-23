@@ -6,11 +6,11 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { fixture } from './fixture.mjs';
-import { base } from '../src/config.mjs';
+import { base } from '../src/startup/config.mjs';
 import { atomic, pause, save } from '../src/common.mjs';
-import { serve } from '../src/http.mjs';
-import { launch } from '../src/browser.mjs';
-import { Startup } from '../src/startup.mjs';
+import { serve } from '../src/transport/http.mjs';
+import { launch } from '../src/execution/browser.mjs';
+import { Startup } from '../src/startup/startup.mjs';
 
 async function mock(t) {
   const f = await fixture(t);
@@ -178,6 +178,12 @@ test('Antigravity launch repairs its own plugin on reuse without granting access
   assert.ok(!fs.existsSync(dir));
   const first = await run('antigravity');
   assert.ok(first.stdout.includes(dir));
+  const { logo } = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
+  assert.match(logo, /^orbit-[a-f0-9]{12}\.svg$/);
+  assert.equal(
+    fs.readFileSync(path.join(dir, logo), 'utf8'),
+    fs.readFileSync(path.join(base, 'ui', 'assets', 'orbit.svg'), 'utf8'),
+  );
   assert.match(first.stdout, /插件已更新/);
   assert.equal(fs.existsSync(path.join(cfg.state, 'conversations.json')), false);
   assert.equal(fs.existsSync(path.join(cfg.state, 'panel.json')), false);
@@ -255,6 +261,11 @@ test('desktop controls are local only, accept no URLs or executable paths and co
   const settings = { ...startup.options, projectName: 'My demo', reuseTab: false };
   assert.ok((await post('startup', settings)).ok);
   assert.deepEqual(new Startup(cfg).options, settings);
+  for (const invalid of [{}, { reconnect: null }, { reuseTab: 1 }, { openGemini: true, extra: 1 }]) {
+    assert.equal((await post('startup', invalid)).status, 400);
+  }
+  assert.ok((await post('startup', { reuseTab: true })).ok);
+  assert.deepEqual(new Startup(cfg).options, { ...settings, reuseTab: true });
   assert.equal(fs.existsSync(path.join(root, 'startup.json')), false);
   assert.equal(fs.existsSync(path.join(storage, 'preferences.json')), false);
   assert.equal((await (await post('launch', {})).json()).status, 'reused');
@@ -362,16 +373,44 @@ test(
     await page.locator('#nav [data-tab=settings]').click();
     const launchSettings = page.getByRole('region', { name: '一键启动与重连' });
     const reconnect = launchSettings.getByRole('checkbox', { name: 'MCP 自动重连' });
+    assert.equal(await launchSettings.getByRole('button', { name: '保存启动设置' }).count(), 0);
+    auth.localToken();
+    const saved = () => page.waitForResponse((r) => r.url() === cfg.admin + '/api/startup');
+    const open = launchSettings.getByRole('checkbox', { name: '启动时自动打开 Gemini' });
+    await Promise.all([saved(), open.uncheck()]);
+    await launchSettings.locator('summary').click();
+    const reuse = launchSettings.getByRole('checkbox', { name: '优先复用 Gemini 标签页' });
+    await Promise.all([saved(), reuse.uncheck()]);
+    const project = launchSettings.getByRole('textbox');
+    await project.fill('  My demo  ');
+    await Promise.all([saved(), project.press('Enter')]);
+    assert.deepEqual(new Startup(cfg).options, {
+      reconnect: true,
+      openGemini: false,
+      reuseTab: false,
+      projectName: 'My demo',
+    });
+    await project.fill('-invalid');
+    const [rejected] = await Promise.all([saved(), project.blur()]);
+    assert.equal(rejected.status(), 400);
+    await page.waitForFunction((input) => input.value === 'My demo', await project.elementHandle());
     assert.ok(await reconnect.isChecked());
-    await reconnect.uncheck();
-    await launchSettings.getByRole('button', { name: '保存启动设置' }).click();
+    await reconnect.click();
     assert.equal(auth.reconnect, true);
     await page.locator('dialog small').filter({ hasText: '重新配对' }).waitFor();
+    await page.locator('dialog').getByRole('button', { name: '取消', exact: true }).click();
+    assert.ok(await reconnect.isChecked());
+    assert.equal(auth.reconnect, true);
+    assert.equal(auth.status().authorized, 1);
+    await reconnect.click();
     await page.locator('dialog').getByRole('button', { name: '确认', exact: true }).click();
     await page.getByText('已保存本项目的启动设置。').waitFor();
+    assert.equal(await reconnect.isChecked(), false);
     assert.equal(auth.reconnect, false);
+    assert.equal(auth.status().authorized, 0);
     await page.setViewportSize({ width: 360, height: 740 });
-    await page.locator('#nav [data-tab=connect]').click();
+    await page.locator('[data-tab=home]').click();
+    await page.getByRole('button', { name: '连接客户端', exact: true }).click();
     await page.getByText('仅本次进程有效', { exact: true }).waitFor();
     assert.equal(await page.locator('#toast').isVisible(), false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -380,7 +419,10 @@ test(
       .getByRole('region', { name: '工作台维护' })
       .getByRole('button', { name: '停止工作台' })
       .click();
-    await page.locator('dialog small').filter({ hasText: '不会撤销' }).waitFor();
+    await page
+      .getByRole('dialog')
+      .getByText(/不会撤销已保存的授权/)
+      .waitFor();
     await page.locator('dialog').getByRole('button', { name: '确认', exact: true }).click();
     await page.getByText('已请求停止。', { exact: false }).waitFor();
     assert.equal(await page.evaluate(() => sessionStorage.getItem('orbit')), null);
@@ -419,8 +461,6 @@ test(
     await page.keyboard.press('Escape');
     await tip.waitFor({ state: 'hidden' });
     const preset = region('操作权限').getByLabel('全局权限预设', { exact: true });
-    assert.equal(await preset.isVisible(), false);
-    await page.locator('#permission-settings summary').click();
     await preset.waitFor();
     const previous = await preset.elementHandle();
     await button('刷新').click();
@@ -436,7 +476,8 @@ test(
     assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 360 && box.y + box.height <= 640);
     await page.locator('#target .help').tap();
     await tip.waitFor({ state: 'hidden' });
-    await page.locator('[data-tab=connect]').click();
+    await page.locator('[data-tab=home]').click();
+    await button('连接客户端').click();
     const mcp = region('Orbit MCP');
     await mcp.getByText(auth.resource.href, { exact: true }).waitFor();
     assert.equal(await page.getByText(auth.resource.href, { exact: true }).count(), 1);

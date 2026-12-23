@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { en } from '../ui/locales/en.js';
-import { zhCN } from '../ui/locales/zh-CN.js';
-import { translator } from '../ui/i18n.js';
-import { preferredLocale } from '../src/preferences.mjs';
+import { en } from '../shared/i18n/en.js';
+import { zhCN } from '../shared/i18n/zh-CN.js';
+import { translator } from '../shared/i18n/index.js';
+import { preferredLocale } from '../src/startup/preferences.mjs';
 import { hash } from '../src/common.mjs';
-import { serve } from '../src/http.mjs';
+import { serve } from '../src/transport/http.mjs';
 import { fixture } from './fixture.mjs';
 
 test('language packs have matching keys and placeholders; protocol and user data are not translated', () => {
@@ -15,9 +15,11 @@ test('language packs have matching keys and placeholders; protocol and user data
   const params = (text) => Array.from(text.matchAll(/\{(\w+)\}/g), (m) => m[1]).sort();
   for (const [key, text] of Object.entries(en)) {
     assert.ok(text && zhCN[key], key);
-    assert.doesNotMatch(text, /\p{Script=Han}/u, key);
+    if (key === 'language.zh-CN') assert.equal(text, '中文');
+    else assert.doesNotMatch(text, /\p{Script=Han}/u, key);
     assert.deepEqual(params(text), params(zhCN[key]), key);
   }
+  assert.equal(zhCN['language.en'], 'English');
   const zh = translator('zh-CN'),
     english = translator('en');
   assert.equal(translator('__proto__').locale, 'zh-CN');

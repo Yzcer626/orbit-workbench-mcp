@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fixture } from './fixture.mjs';
-import { inspectCode } from '../src/intelligence.mjs';
+import { inspectCode } from '../src/workspace/intelligence.mjs';
 import { Workbench } from '../src/workbench.mjs';
-import { configure } from '../src/config.mjs';
+import { configure } from '../src/startup/config.mjs';
 
 test('workspace boundaries, excluded files, ignored subtrees and hard links', async (t) => {
   const { ws, write, root, storage, raw } = await fixture(t, { ignore: ['privacy/'] });

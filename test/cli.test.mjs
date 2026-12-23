@@ -7,14 +7,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import { fixture } from './fixture.mjs';
-import { base } from '../src/config.mjs';
+import { base } from '../src/startup/config.mjs';
 import { load, save, pause } from '../src/common.mjs';
 
 const run = promisify(execFile);
-test('the two shortcuts and npm commands bootstrap the same installation, never the target project', async (t) => {
+test('setup, the two shortcuts and npm commands bootstrap the same installation, never the target project', async (t) => {
   const { root, folder } = await fixture(t);
   const repo = path.join(folder, 'Orbit checkout');
   const scripts = load(path.join(base, 'package.json')).scripts;
+  assert.equal(scripts.setup, 'node scripts/bootstrap.mjs setup');
   const shortcuts = fs
     .readdirSync(base)
     .filter((name) => name.endsWith('.cmd'))
@@ -54,8 +55,9 @@ test('the two shortcuts and npm commands bootstrap the same installation, never 
       windowsHide: true,
       timeout: 15000,
     });
-  const results = await Promise.all([start('browser'), start('antigravity')]);
-  for (const [i, mode] of ['browser', 'antigravity'].entries())
+  const modes = ['setup', 'browser', 'antigravity'];
+  const results = await Promise.all(modes.map(start));
+  for (const [i, mode] of modes.entries())
     assert.ok(results[i].stdout.trim().endsWith(JSON.stringify([mode, root])));
   await start('browser');
   const args = JSON.parse(fs.readFileSync(path.join(repo, 'installs.txt'), 'utf8'));
@@ -189,7 +191,7 @@ test('isolated Gemini demo uses global permissions, doctor and panel builder exp
     node(
       '--input-type=module',
       '-e',
-      "import {prepareProfile} from './src/system.mjs'; await prepareProfile()",
+      "import {prepareProfile} from './src/startup/system.mjs'; await prepareProfile()",
     );
   await Promise.all([prepare(), prepare()]);
   assert.equal(fs.readdirSync(storage).filter((name) => name.startsWith('gemini-playground-')).length, 1);

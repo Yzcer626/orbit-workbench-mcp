@@ -1,0 +1,117 @@
+import { startupSettings } from './startup.js';
+import {
+  t,
+  el,
+  button,
+  flex,
+  help,
+  hint,
+  row,
+  pill,
+  pre,
+  select,
+  icon,
+  controlGroup,
+  modes,
+  explain,
+} from '../shared.js';
+
+export function choose(ctx, mode) {
+  const expectedMode = ctx.permissions.mode;
+  const apply = async () => {
+    await ctx.api('permissions', { scope: 'global', mode, expectedMode });
+    ctx.close();
+    await ctx.refresh(true);
+  };
+  if (mode === ctx.permissions.mode) return;
+  if (mode === 'review') return apply();
+  const sandbox = mode === 'sandbox';
+  const title = t(sandbox ? 'enableSandbox' : 'enableTurbo');
+  ctx.confirm(title, t(sandbox ? 'sandboxWarning' : 'turboWarning'), apply, {
+    danger: !sandbox,
+    action: title,
+  });
+}
+
+export function settings(ctx) {
+  const p = ctx.permissions;
+  const preset = select(Object.entries(modes), p.mode, (requested) => {
+    preset.value = p.mode;
+    return choose(ctx, requested);
+  });
+  preset.setAttribute('aria-label', t('preset.global'));
+  const language = select(
+    [
+      ['zh-CN', t('language.zh-CN')],
+      ['en', t('language.en')],
+    ],
+    document.documentElement.lang,
+    async (locale) => {
+      language.disabled = true;
+      try {
+        await ctx.api('preferences', { locale });
+        await ctx.refresh(true);
+      } finally {
+        language.disabled = false;
+        language.value = t.locale;
+      }
+    },
+  );
+  language.setAttribute('aria-label', t('language'));
+  const themes = el('div', 'theme-switch');
+  themes.role = 'radiogroup';
+  themes.setAttribute('aria-label', t('theme'));
+  for (const value of ['system', 'light', 'dark']) {
+    const input = el('input');
+    input.type = 'radio';
+    input.name = 'theme';
+    input.value = value;
+    input.checked = document.documentElement.dataset.theme === value;
+    input.onchange = () => {
+      document.documentElement.dataset.theme = value;
+      ctx.platform.preferences?.setItem('theme', value);
+    };
+    themes.append(el('label', '', input, el('span', '', t(value))));
+  }
+  return el(
+    'div',
+    'stack control-page',
+    controlGroup(
+      'display',
+      t('display'),
+      null,
+      row(t('language'), '', language),
+      row(t('theme'), '', themes),
+    ),
+    ctx.data.startup && startupSettings(ctx),
+    controlGroup(
+      'shield',
+      t('commandPolicy'),
+      null,
+      row(
+        explain(t('permissions'), `${t('globalHint')} ${t('modeHint')}`),
+        '',
+        el('div', 'permission-picker', pill(modes[p.mode]), icon('chevron'), preset),
+      ),
+      p.reason && el('small', 'warn', t.message(p.reason)),
+    ),
+    controlGroup(
+      'activity',
+      t('maintenance'),
+      flex(
+        hint('Orbit 2.1'),
+        button(
+          t('doctor'),
+          async () => {
+            ctx.dialog(t('doctor'), hint(t('checking')));
+            const result = await ctx.api('diagnostics');
+            if (document.querySelector('dialog').open) ctx.dialog(t('doctor'), pre(t.details(result)));
+          },
+          'outline',
+        ),
+        help(t('doctor'), t('doctorHint')),
+        ctx.data.startup && button(t('startup.stop'), ctx.stopOrbit, 'outline danger'),
+      ),
+    ),
+  );
+}

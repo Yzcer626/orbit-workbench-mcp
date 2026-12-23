@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="sky" x2="0.65" y2="1">
+      <stop stop-color="#34355c" />
+      <stop offset="1" stop-color="#151528" />
+    </linearGradient>
+    <radialGradient id="planet" cx="42%" cy="8%" r="92%">
+      <stop stop-color="#e0eaff" />
+      <stop offset="0.42" stop-color="#a4b4ff" />
+      <stop offset="0.78" stop-color="#8176fa" />
+      <stop offset="1" stop-color="#5846cb" />
+    </radialGradient>
+  </defs>
+  <rect width="48" height="48" rx="13" fill="url(#sky)" />
+  <path fill="#e0e6ff" d="M10.5 7q.6 3.4 4 4-3.4.6-4 4-.6-3.4-4-4 3.4-.6 4-4Z" />
+  <g transform="translate(24 24) rotate(-32)">
+    <path fill="#c1caff" d="M-22.5 0a22.5 7 0 0 1 45 0h-2.6a19.9 4.8 0 0 0-39.8 0Z" />
+    <circle r="13" fill="url(#planet)" />
+    <path fill="#30257c" opacity=".55" d="M-12 5Q0 7.5 12 5C8 10-8 10-12 5Z" />
+    <path fill="#fff" d="M-22.5 0a22.5 7.2 0 0 0 45 0h-2.6a19.9 3.8 0 0 1-39.8 0Z" />
+  </g>
+</svg>

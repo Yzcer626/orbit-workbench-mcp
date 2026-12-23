@@ -1,13 +1,14 @@
+import { inlineStyles } from '../../src/integrations/styles.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { channel } from './channel.js';
-import { base, home } from '../../src/config.mjs';
-import { scopeView } from '../../src/panel.mjs';
-import { preferredLocale } from '../../src/preferences.mjs';
-import { translator } from '../../ui/i18n.js';
+import { base, home } from '../../src/startup/config.mjs';
+import { scopeView } from '../../src/integrations/panel.mjs';
+import { preferredLocale } from '../../src/startup/preferences.mjs';
+import { translator } from '../../shared/i18n/index.js';
 import { load, ensure, token } from '../../src/common.mjs';
 
 const api = new McpServer({ name: 'orbit-panel', version: '2.4.0' });
@@ -18,21 +19,27 @@ const read = (file) => fs.readFileSync(path.join(base, file), 'utf8');
 // Use the App transport instead of the browser entry; no external URLs or eval.
 function documentHtml() {
   const script = [
-    'ui/locales/en.js',
-    'ui/locales/zh-CN.js',
-    'ui/i18n.js',
+    'shared/i18n/en.js',
+    'shared/i18n/zh-CN.js',
+    'shared/i18n/index.js',
     'ui/shared.js',
-    'ui/startup.js',
-    'ui/settings.js',
-    'ui/conversations.js',
+    'ui/pages/startup.js',
+    'ui/pages/settings.js',
+    'ui/pages/conversations.js',
+    'ui/pages/dashboard.js',
+    'ui/pages/connections.js',
+    'ui/pages/reviews.js',
+    'ui/pages/jobs.js',
+    'ui/pages/workspaces.js',
+    'ui/pages/history.js',
     'plugins/antigravity/channel.js',
     'plugins/antigravity/panel.js',
     'ui/app.js',
   ]
-    .map((file) => read(file).replace(/^import \{[\w,\s]+\} from '\.\/[^']+';$/gm, ''))
+    .map((file) => read(file).replace(/^import \{[\w,\s]+\} from '\.{1,2}\/[^']+';$/gm, ''))
     .join('\n')
     .replace(/<\/script/gi, '<\\/script');
-  const logo = Buffer.from(read('ui/orbit.svg')).toString('base64');
+  const logo = Buffer.from(read('ui/assets/orbit.svg')).toString('base64');
   return read('ui/index.html')
     .replace('lang="zh-CN"', `lang="${preferredLocale(home) || 'zh-CN'}"`)
     .replace(/<link [^>]+>/g, '')
@@ -42,7 +49,7 @@ function documentHtml() {
     .replace(
       '<script type="module" src="/app.js"></script>',
       () =>
-        `<style>${read('ui/style.css')}#gate{padding:14px}#gate .pair-code{font-size:2rem;letter-spacing:.1em;font-variant-numeric:tabular-nums}</style><script type="module">${script}</script>`,
+        `<style>${inlineStyles()}#gate{padding:14px}#gate .pair-code{font-size:2rem;letter-spacing:.1em;font-variant-numeric:tabular-nums}</style><script type="module">${script}</script>`,
     );
 }
 api.registerResource('orbit-workbench', resourceUri, { mimeType }, async (uri) => ({
@@ -115,7 +122,7 @@ function consoleRoute(route, write) {
   if (route === 'workspaces') return true;
   if (!write) return /^(state|checkpoints|diagnostics|(images|jobs|notes)\/[\w-]+)$/.test(route);
   return (
-    /^(jobs|permissions|preferences|launch|startup|startup\/default|stop|panel)$/.test(route) ||
+    /^(permissions|preferences|launch|startup|startup\/default|stop|panel)$/.test(route) ||
     /^(auth\/(pair|local|oauth|reset)|conversations\/[a-z]+|checkpoints\/[\w-]+)$/.test(route) ||
     /^(jobs\/[\w-]+\/stop|reviews\/[\w-]+\/(approve|deny))$/.test(route)
   );

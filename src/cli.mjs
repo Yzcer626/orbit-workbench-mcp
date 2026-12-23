@@ -1,22 +1,22 @@
 #!/usr/bin/env node
-import { hookInput } from './hooks.mjs';
+import { hookInput } from './conversations/hooks.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { defaultConfig, demoConfig, getConfig, home, init, profileId } from './config.mjs';
+import { defaultConfig, demoConfig, getConfig, home, init, profileId } from './startup/config.mjs';
 import { Workbench } from './workbench.mjs';
-import { serve } from './http.mjs';
-import { buildMcp } from './mcp.mjs';
-import { profile, setup, prepareProfile, geminiConfig, diagnostics } from './system.mjs';
-import { openBrowser, pinnedProfile, runningProfile } from './startup.mjs';
-import { preparePanel } from './panel.mjs';
-import { startTray } from './tray.mjs';
-import { connectFunnel } from './funnel.mjs';
+import { serve } from './transport/http.mjs';
+import { buildMcp } from './transport/mcp.mjs';
+import { profile, setup, prepareProfile, geminiConfig, diagnostics } from './startup/system.mjs';
+import { openBrowser, pinnedProfile, runningProfile } from './startup/startup.mjs';
+import { preparePanel } from './integrations/panel.mjs';
+import { startTray } from './integrations/tray.mjs';
+import { connectFunnel } from './transport/funnel.mjs';
 import { ensure, errorText, pause } from './common.mjs';
-import { preferredLocale } from './preferences.mjs';
-import { translator } from '../ui/i18n.js';
+import { preferredLocale } from './startup/preferences.mjs';
+import { translator } from '../shared/i18n/index.js';
 
 const t = translator(preferredLocale(home));
 

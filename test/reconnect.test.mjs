@@ -6,11 +6,11 @@ import { createHash } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { fixture } from './fixture.mjs';
-import { serve } from '../src/http.mjs';
+import { serve } from '../src/transport/http.mjs';
 import { Workbench } from '../src/workbench.mjs';
-import { configure } from '../src/config.mjs';
+import { configure } from '../src/startup/config.mjs';
 import { hash, token } from '../src/common.mjs';
-import { readEndpoint } from '../src/endpoint.mjs';
+import { readEndpoint } from '../src/transport/endpoint.mjs';
 
 // All requests stay on loopback. Exercise the HTTPS issuer as metadata, not a real tunnel.
 const remote = { readOnly: true, publicOrigin: 'https://orbit.example.org' };
@@ -47,7 +47,10 @@ async function pair(cfg, admin, confidential = true) {
     }),
   });
   assert.equal(registered.status, 201);
-  const { client_id, client_secret } = await registered.json();
+  const { client_id, client_secret, client_secret_expires_at, client_id_issued_at } =
+    await registered.json();
+  if (confidential) assert.equal(client_secret_expires_at - client_id_issued_at, 365 * 86400);
+  else assert.equal(client_secret_expires_at, undefined);
   assert.equal(!!client_secret, confidential);
   const verifier = token(),
     resource = readEndpoint(cfg).endpoint;
@@ -64,6 +67,7 @@ async function pair(cfg, admin, confidential = true) {
     await fetch(url + '/authorize?' + query, { headers: { connection: 'close' } })
   ).text();
   assert.match(html, /重启后恢复/);
+  assert.match(html, confidential ? /90 天.*365 天/ : /30 天/);
   const nonce = html.match(/name="nonce" value="([\w-]+)"/)[1];
   const { value } = await admin('auth/pair', {});
   const consent = await fetch(url + '/consent', {
@@ -399,15 +403,18 @@ test('confidential refresh has a rolling idle limit and cannot extend past the D
   const service = await run(t, cfg, true);
   const active = await pair(cfg, service.admin);
   const idle = await pair(cfg, service.admin);
-  const limit = Math.floor(now / 1000) + 30 * 86400;
-  for (day = 6; day < 30; day += 6) {
-    assert.equal((await active.refresh(active.refresh_token)).status, 200);
-    if (day === 12) assert.equal((await idle.refresh(idle.refresh_token)).status, 400);
-  }
-  day = 29;
+  const atDay = (n) => Math.floor(now / 1000) + n * 86400;
+  assert.equal(service.auth.status().expiresAt, atDay(90));
+  day = 89;
   assert.equal((await active.refresh(active.refresh_token)).status, 200);
-  assert.equal(service.auth.status().expiresAt, limit);
-  day = 31;
+  day = 90;
+  assert.equal((await idle.refresh(idle.refresh_token)).status, 400);
+  assert.equal(service.auth.status().expiresAt, atDay(179));
+  for (day = 178; day < 365; day += 89) {
+    assert.equal((await active.refresh(active.refresh_token)).status, 200);
+    assert.equal(service.auth.status().expiresAt, atDay(Math.min(day + 90, 365)));
+  }
+  day = 365;
   assert.equal((await active.refresh(active.refresh_token)).status, 400);
   assert.equal((await service.admin()).connection.authorized, 0);
   assert.equal(fs.existsSync(file(cfg)), false);

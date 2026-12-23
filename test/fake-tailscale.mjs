@@ -12,6 +12,7 @@ const isTailscale = (exe) => /^tailscale(\.exe)?$/i.test(path.basename(exe));
 const log = path.join(process.env.ORBIT_HOME, 'funnel.log');
 child.execFile = Object.assign(execFile.bind(child), {
   [promisify.custom]: async (exe, args, ...rest) => {
+    if (args.some((arg) => path.basename(arg) === 'tailscale.ps1')) return { stdout: '' };
     if (!isTailscale(exe)) return run(exe, args, ...rest);
     fs.appendFileSync(log, JSON.stringify(args) + '\n');
     if (args[0] === 'funnel') return { stdout: 'null' };
