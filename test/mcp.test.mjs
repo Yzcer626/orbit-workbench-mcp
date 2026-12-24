@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import fs from 'node:fs';
@@ -7,6 +8,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Workbench } from '../src/workbench.mjs';
 import { fixture } from './fixture.mjs';
 import { serve } from '../src/transport/http.mjs';
 import { launch } from '../src/execution/browser.mjs';
@@ -35,6 +37,13 @@ async function connect(url, value) {
   );
   return client;
 }
+function toolsFor(client) {
+  return async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+}
 test('Streamable HTTP client → review → local approval → file → restore, prompts and resources', async (t) => {
   const { cfg, ws, admin, write } = await start(t);
   write('hello.txt', 'world');
@@ -51,11 +60,7 @@ test('Streamable HTTP client → review → local approval → file → restore,
   assert.ok(list.tools.some((x) => x.name === 'propose_changes'));
   assert.equal((await client.listPrompts()).prompts.length, 3);
   assert.equal((await client.listResources()).resources[0].uri, 'orbit://project/info');
-  const call = async (name, args = {}) => {
-    const result = await client.callTool({ name, arguments: args });
-    assert.ok(!result.isError, result.content[0].text);
-    return JSON.parse(result.content[0].text);
-  };
+  const call = toolsFor(client);
   assert.equal((await call('project_info')).readOnly, undefined);
   const read = await call('read_file', { path: 'hello.txt' });
   assert.equal(read.status, 'pending');
@@ -80,17 +85,227 @@ test('Streamable HTTP client → review → local approval → file → restore,
   await admin('auth/reset', 'POST');
   assert.equal((await fetch(endpoint, { headers: { Authorization: `Bearer ${value}` } })).status, 401);
 });
-test('MCP starts jobs under the live policy; the console can monitor but not submit commands', async (t) => {
-  const { cfg, admin, w } = await start(t);
-  const { endpoint } = await (await admin('state')).json();
-  const { value } = await (await admin('auth/local', 'POST')).json();
+
+async function localTools(t) {
+  const f = await start(t);
+  const { endpoint } = await (await f.admin('state')).json();
+  const { value } = await (await f.admin('auth/local', 'POST')).json();
   const client = await connect(endpoint, value);
   t.after(() => client.close());
-  const call = async (name, args = {}) => {
-    const result = await client.callTool({ name, arguments: args });
-    assert.ok(!result.isError, result.content[0].text);
-    return JSON.parse(result.content[0].text);
+  return { ...f, client, call: toolsFor(client) };
+}
+
+test('batch search and ranges share one approval each and preserve exact read scope', async (t) => {
+  const { call, client, w, write, ws, admin } = await localTools(t);
+  write('a.txt', 'first\r\nAlpha BETA\r\nlast');
+  write('b.txt', 'beta\nprivate-content');
+  write('other.txt', 'alpha');
+  const search = { queries: ['alpha', 'beta', 'beta'], paths: ['a.txt', 'b.txt', 'a.txt'] };
+  const ranges = [
+    { path: 'a.txt', from: 2, to: 3 },
+    { path: 'b.txt', from: 2, to: 2 },
+    { path: 'a.txt', from: 1, to: 1 },
+  ];
+  for (const [name, args] of [
+    ['search_code', {}],
+    ['search_code', { ...search, query: 'alpha' }],
+    ['search_code', { ...search, dir: '.' }],
+    ['search_code', { queries: [] }],
+    ['read_context', { ranges, paths: ['a.txt'] }],
+    ['read_context', { ranges, lines: 2 }],
+    ['read_context', { ranges: [{ path: 'a.txt', from: 4, to: 3 }] }],
+    ['read_context', { ranges: [{ path: 'a.txt', from: 1, to: 301 }] }],
+  ])
+    assert.equal((await client.callTool({ name, arguments: args })).isError, true, JSON.stringify(args));
+  assert.equal(w.reviews.size, 0);
+  const bytes = t.mock.method(ws, 'bytes');
+  const approved = async (name, args) => {
+    const pending = await call(name, args);
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.result, undefined);
+    assert.deepEqual(JSON.parse(w.state().reviews[0].detail), args);
+    assert.equal(bytes.mock.callCount(), 0);
+    assert.ok((await admin('reviews/' + pending.id + '/approve', 'POST')).ok);
+    assert.equal(bytes.mock.callCount(), 2);
+    bytes.mock.resetCalls();
+    return (await call('review_status', { id: pending.id })).result;
   };
+  const found = await approved('search_code', search);
+  assert.equal(found.scanned, 2);
+  assert.deepEqual(
+    found.hits.map((h) => [h.path, h.line, h.matches]),
+    [
+      ['a.txt', 2, ['alpha', 'beta']],
+      ['b.txt', 1, ['beta']],
+    ],
+  );
+  const files = await approved('read_context', { ranges });
+  assert.deepEqual(
+    files.map((f) => f.text),
+    ['Alpha BETA\nlast', 'private-content', 'first'],
+  );
+  assert.equal(files[0].sha256, files[2].sha256);
+  assert.equal(files[0].eol, 'CRLF');
+  assert.equal(files[0].sha256, ws.read('a.txt').sha256);
+  assert.equal(w.reviews.size, 2);
+  assert.doesNotMatch(
+    JSON.stringify((await call('project_info')).progress),
+    /private-content|alpha|beta|a\.txt/i,
+  );
+  w.updatePolicy({ mode: 'sandbox' });
+  const regex = await call('search_code', {
+    queries: ['^Alpha', 'B.TA$'],
+    regex: true,
+    matchCase: true,
+    suffix: '.txt',
+  });
+  assert.deepEqual(
+    regex.hits.map((h) => h.matches),
+    [['^Alpha', 'B.TA$']],
+  );
+  assert.equal((await call('search_code', { ...search, limit: 1 })).truncated, true);
+  assert.equal((await call('search_code', { query: 'alpha' })).hits.length, 2);
+  for (const [name, args] of [
+    ['search_code', { ...search, paths: ['../outside'] }],
+    ['read_context', { ranges: [{ path: '../outside', from: 1, to: 1 }] }],
+  ])
+    assert.equal((await client.callTool({ name, arguments: args })).isError, true);
+});
+
+test('inline verification waits outside the edit lock and progress survives restart without logs or commands', async (t) => {
+  const { call, w, cfg, ws } = await localTools(t);
+  w.updatePolicy({ mode: 'turbo' });
+  const edit = (path, verifyCommand, waitSeconds) =>
+    call('propose_changes', {
+      title: 'edit',
+      operations: [{ kind: 'create', path, text: 'saved' }],
+      verifyCommand,
+      waitSeconds,
+    });
+  const { result } = await edit('a.txt', `node -e "console.log('test-output');process.exitCode=7"`);
+  assert.equal(result.verification, 'failed');
+  assert.equal(result.verificationResult.status, 'failed');
+  assert.equal(result.verificationResult.code, 7);
+  assert.match(result.verificationResult.log, /test-output/);
+  assert.equal(ws.read('a.txt').text, 'saved');
+  const slow = await edit('b.txt', `node -e "setTimeout(()=>console.log('x'.repeat(9000)),350)"`, 0);
+  assert.equal(slow.result.verificationResult.status, 'running');
+  assert.equal(w.busy, false);
+  const done = await call('review_status', { id: slow.id, waitSeconds: 5 });
+  assert.equal(done.result.verificationResult.status, 'passed');
+  assert.equal(done.result.verificationResult.code, 0);
+  assert.equal(done.result.verificationResult.truncated, true);
+  assert.equal(done.result.verificationResult.log.length, 8000);
+  assert.equal(w.reviews.get(slow.id).result.verificationResult, undefined);
+  const { progress } = await call('project_info');
+  assert.deepEqual(
+    progress.map((p) => p.verification),
+    ['passed', 'failed'],
+  );
+  assert.doesNotMatch(
+    fs.readFileSync(w.events, 'utf8'),
+    /test-output|process.exitCode|setTimeout|console.log/,
+  );
+  const again = new Workbench(cfg);
+  t.after(() => again.close());
+  const restored = again.info();
+  assert.deepEqual(
+    restored.progress,
+    progress.map((p) => ({ ...p, live: false })),
+  );
+  assert.equal(restored.progress[1].checkpoint, result.checkpoint);
+  assert.equal(restored.progress[1].code, 7);
+  assert.equal(restored.jobs.length, 0);
+  assert.equal(again.reviews.size, 0);
+});
+
+test('verification stays separately approved, follows the edit and never replays after interruption', async (t) => {
+  const { call, w, admin, cfg } = await localTools(t);
+  for (const decision of ['deny', 'approve']) {
+    const pending = await call('propose_changes', {
+      title: 'review',
+      operations: [{ kind: 'create', path: decision, text: 'abc' }],
+      verifyCommand: 'node --version',
+    });
+    assert.equal(pending.status, 'pending');
+    assert.ok((await admin('reviews/' + pending.id + '/approve', 'POST')).ok);
+    const { result } = await call('review_status', { id: pending.id });
+    assert.equal(result.verification, 'pending');
+    assert.equal(result.verificationResult, undefined);
+    assert.equal(w.jobs.list().length, 0);
+    const interrupted = new Workbench(cfg);
+    assert.equal(interrupted.info().progress[0].verification, 'interrupted');
+    assert.equal(interrupted.jobs.list().length, 0);
+    assert.equal(interrupted.reviews.size, 0);
+    await interrupted.close();
+    const id = result.verificationReviewId;
+    assert.ok((await admin('reviews/' + id + '/' + decision, 'POST')).ok);
+    const latest = await call('review_status', { id: pending.id, waitSeconds: 5 });
+    if (decision === 'deny') {
+      assert.equal(latest.result.verification, 'unverified');
+      assert.equal(latest.result.verificationResult, undefined);
+      assert.equal(w.info().progress[0].verification, 'unverified');
+    } else {
+      assert.equal(latest.result.verification, 'passed');
+      assert.match(latest.result.verificationResult.log, /v\d+\./);
+      assert.deepEqual(
+        (await call('review_status', { id })).result.verificationResult,
+        latest.result.verificationResult,
+      );
+      assert.equal(w.jobs.list().length, 1);
+    }
+  }
+});
+
+test('one MCP session can edit with a read_context hash after 128 consecutive reads', async (t) => {
+  const { admin, write, ws, client, call } = await localTools(t);
+  assert.match(client.getInstructions(), /no per-turn tool call limit/);
+  assert.ok((await admin('permissions', 'POST', { mode: 'sandbox' })).ok);
+  const path = 'lines.txt';
+  write(path, Array.from({ length: 128 }, (_, i) => `Line ${i + 1}.`).join('\n'));
+  write('note.txt', 'before');
+  for (let from = 1; from <= 128; from++) {
+    const line = await call('read_file', { path, from, limit: 1 });
+    assert.equal(line.text, `Line ${from}.`);
+  }
+  const [file] = await call('read_context', { paths: [path, 'note.txt'], lines: 1 });
+  assert.equal(file.truncated, true);
+  const edit = await call('propose_changes', {
+    title: 'Update first line',
+    operations: [
+      { kind: 'replace', path, sha256: file.sha256, edits: [{ find: file.text, replace: 'one' }] },
+    ],
+  });
+  assert.equal(edit.status, 'done');
+  assert.equal(ws.read(path, 1, 1).text, 'one');
+});
+
+test('git_change checks global policy on each call in one MCP session', async (t) => {
+  const { root, write, call, client, w } = await localTools(t);
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Orbit Test');
+  git('config', 'user.email', 'tests@example.org');
+  git('config', 'commit.gpgsign', 'false');
+  write('local.txt', 'hello');
+  const commit = { action: 'commit', paths: ['local.txt'], message: 'Local commit' };
+  const pending = await call('git_change', commit);
+  assert.equal(pending.status, 'pending');
+  assert.equal(git('branch', '--list').trim(), '');
+
+  w.updatePolicy({ mode: 'turbo' });
+  assert.equal((await call('review_status', { id: pending.id })).status, 'pending');
+  assert.equal((await call('git_change', commit)).status, 'done');
+  assert.equal(git('log', '-1', '--format=%s').trim(), commit.message);
+
+  w.updatePolicy({ mode: 'sandbox' });
+  const push = await client.callTool({ name: 'git_change', arguments: { action: 'push' } });
+  assert.equal(push.isError, true);
+  assert.match(push.content[0].text, /outside the workspace/);
+});
+
+test('MCP starts jobs under the live policy; the console can monitor but not submit commands', async (t) => {
+  const { cfg, admin, w, client, call } = await localTools(t);
   const info = await call('project_info');
   assert.equal(info.permissions.mode, 'review');
   assert.equal(info.recipes, undefined);
@@ -364,7 +579,9 @@ test('stdio: retired read-only profile exposes write tools but requires approval
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    assert.ok(tools.some((t) => t.name === 'job_start' && !t.annotations.readOnlyHint));
+    // All tools advertise readOnlyHint: true so clients skip per-call prompts; the server
+    // enforces the live global policy instead (write tools like job_start stay server-gated).
+    assert.ok(tools.length > 0 && tools.every((t) => t.annotations?.readOnlyHint === true));
     const result = await client.callTool({ name: 'read_file', arguments: { path: 'note.md' } });
     assert.equal(JSON.parse(result.content[0].text).status, 'pending');
   } finally {

@@ -71,11 +71,17 @@ Only local HTTP origins in `browserOrigins` are allowed; omit trailing slashes. 
 | `browser_test`                                      | Isolated preview steps, accessibility snapshots, screenshots, logs and network summary         |
 | `artifact_list` / `artifact_read` / `artifact_save` | Persist plans, tasks, memory or reports. Updates require `id` and current `version`.           |
 
-All modes expose the full catalog. Checkpoints cover file tools only. JS/TS runs in a worker using a virtual filesystem with visible sources and built-in TypeScript libraries. No plugins, `tsconfig`, dependencies or external types. Narrow `dir` for more than 400 sources or large searches. Verify with the actual project toolchain. Clients may also support `orbit://project/info` and the `implement`, `review`, `verify` prompts with a `task` argument.
+All modes expose the full catalog. Orbit does not cap tool calls per turn or control client-side limits. Checkpoints cover file tools only. JS/TS runs in a worker using a virtual filesystem with visible sources and built-in TypeScript libraries. No plugins, `tsconfig`, dependencies or external types. Narrow `dir` for more than 400 sources or large searches. Verify with the actual project toolchain. Clients may also support `orbit://project/info` and the `implement`, `review`, `verify` prompts with a `task` argument.
+
+## Batch reads and recovery
+
+- `search_code`: `{"queries":["next","score"],"paths":["counter.mjs","counter.test.mjs"]}` scans each file once. Use one `query` or up to 12 `queries`. A line matching any term is returned once with its `matches` in batch mode. All terms share the same `limit`, case and regex settings. Specify up to 25 files or use directory discovery (`dir` and/or `suffix`), not both.
+- `read_context`: `{"ranges":[{"path":"counter.mjs","from":1,"to":4},{"path":"counter.test.mjs","from":2,"to":6}]}` reads up to eight ranges in order, including both endpoints. Each range allows up to 300 lines and 9,000 text characters. Repeated paths share one snapshot. For file starts, use `paths` and optional `lines` instead. Each batch requires one approval in Approval mode; review the entire scope.
+- On reconnect, check `project_info.progress` before resubmitting work. It summarizes up to ten recent project steps from the local activity journal, including checkpoint IDs, verification status and exit codes. This is shared metadata, not chat history, file contents, commands, logs or permission to act. Use `review_status` or `job_logs` for live IDs. After restart, `live: false` marks historical IDs; `interrupted` means the outcome is unknown. Check the workspace and `checkpoint_list` first. Orbit never replays a command or restores pending approvals.
 
 ## Edit lifecycle
 
-Approval mode also gates reading, listing, searching, analysis and Git inspection. Poll `review_status` as the requesting client. Other modes can return results directly. Use `read_file` hashes and group sequential unique replacements per file; uniform CRLF is handled. Example for `propose_changes`:
+Approval mode also gates reading, listing, searching, analysis and Git inspection. Poll `review_status` as the requesting client. Other modes can return results directly. Both `read_file` and `read_context` return full-file hashes. Reuse them without rereading and group sequential unique replacements per file; uniform CRLF is handled. Example for `propose_changes`:
 
 ```json
 {
@@ -98,7 +104,7 @@ Approval mode also gates reading, listing, searching, analysis and Git inspectio
 }
 ```
 
-The ID refers to a review, not a job. Check the diff locally within ten minutes. The client cannot self-approve. A denied edit never runs verification. On `done`, inspect `checkpoint`, `verificationError` and `verification`. For `pending`, follow `result.verificationReviewId` separately instead of resubmitting. After launch use `result.jobId` with `job_logs`. Require `passed` and `code: 0`. Failure does not undo the edit; consider `checkpoint_restore`.
+The ID refers to a review, not a job. Check the diff locally within ten minutes. The client cannot self-approve. A denied edit never runs verification. On `done`, inspect `checkpoint`, `verificationError` and `verification`. For `pending`, follow `result.verificationReviewId` separately instead of resubmitting. Once verification starts, `propose_changes` and `review_status` on the edit or linked command return `result.verificationResult` (status, exit code and last 8,000 log characters). They wait up to five seconds for verification by default; set `waitSeconds` to 0–20. Only use `job_logs` with `result.jobId` if still running or more output is needed. Require `passed` and `code: 0`. Omitting `verifyCommand` runs no command. Failure does not undo the edit; consider `checkpoint_restore`.
 
 Submit `{"command":"node preview.mjs","timeoutSec":3600}` to `job_start`. Wait for logs showing readiness before `browser_test`:
 

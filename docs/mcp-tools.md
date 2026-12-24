@@ -75,15 +75,21 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 | `browser_test`                                      | 隔离浏览器执行步骤，返回可访问性快照、截图、日志和网络摘要                                  |
 | `artifact_list` / `artifact_read` / `artifact_save` | 持久化 `plan`、`tasks`、`memory` 或 `report`，更新需带 `id` 和当前 `version`                |
 
-三种权限模式都注册完整工具集。检查点只覆盖 Orbit 文件工具，不覆盖 Git、外部编辑器、命令或网页副作用。JS/TS 智能分析使用独立工作线程和虚拟文件系统，只读取可见源码及内置 TypeScript 库，不加载项目插件、`tsconfig`、`node_modules` 或外部类型，最多 400 份源码；可指定 `dir` 缩小范围。真实编译结果以项目命令为准。代码搜索和目录遍历有数量、大小或时间上限，大型项目请分目录查询。
+三种权限模式都注册完整工具集。Orbit 不限制每轮工具调用次数，客户端自身的限制不由 Orbit 控制。检查点只覆盖 Orbit 文件工具，不覆盖 Git、外部编辑器、命令或网页副作用。JS/TS 智能分析使用独立工作线程和虚拟文件系统，只读取可见源码及内置 TypeScript 库，不加载项目插件、`tsconfig`、`node_modules` 或外部类型，最多 400 份源码；可指定 `dir` 缩小范围。真实编译结果以项目命令为准。代码搜索和目录遍历有数量、大小或时间上限，大型项目请分目录查询。
 
 还提供资源 `orbit://project/info`，以及带 `task` 参数的 `implement`、`review`、`verify` 三个提示模板。它们需要客户端支持。
+
+## 批量读取与中断恢复
+
+- `search_code`：传入 `{"queries":["next","score"],"paths":["counter.mjs","counter.test.mjs"]}`，每个文件只扫描一次。单个词用 `query`，多个词用 `queries`（最多 12 个）。命中任一词即返回，每行只出现一次，批量结果的 `matches` 列出命中的词。共用 `limit`、大小写和正则设置。可指定最多 25 个文件，或用 `dir`、`suffix` 遍历筛选，两种范围不能混用。
+- `read_context`：传入 `{"ranges":[{"path":"counter.mjs","from":1,"to":4},{"path":"counter.test.mjs","from":2,"to":6}]}`，按请求顺序返回最多 8 段，含首尾行。每段最多 300 行、9000 个正文字符，同一文件的多段共用一次读取。只看文件开头仍可改用 `paths` 和可选的 `lines`。审批模式下每批只需审批一次，请核对整批范围。
+- 重连后先看 `project_info.progress`，避免重复执行。Orbit 从本机操作记录中汇总最近最多 10 个项目步骤，包括检查点 ID、验证状态和退出码。所有获授权的客户端共享摘要，不含聊天、文件内容、命令行和日志，也不代表授权。当前有效的 ID 可用 `review_status` 或 `job_logs` 跟进。重启后 `live: false` 表示历史 ID，`interrupted` 表示结果未确认，请先核对工作区和 `checkpoint_list`。不会自动重跑命令或恢复待审批请求。
 
 ## 一次修改的生命周期
 
 审批模式下，读取、搜索、列目录、代码分析和 Git 检查也会返回 `pending`；由原客户端用相同 `id` 轮询 `review_status` 获取 `result`。沙盒和极速直接返回读取结果，编辑或恢复直接返回执行结果。下面以审批模式为例。
 
-1. 取得 `read_file` 的 `sha256`。对同一文件的多次替换按顺序塞进一个 `edits`。`find` 必须恰好命中一次；对统一使用 CRLF 的文件会自动适配换行符。
+1. 用 `read_file` 或 `read_context` 取得完整文件的 `sha256`，无需为获取哈希重复读取。对同一文件的多次替换按顺序塞进一个 `edits`。`find` 必须恰好命中一次；对统一使用 CRLF 的文件会自动适配换行符。
 2. `propose_changes` 输入示例（将散列占位符替换为实际值）：
 
 ```json
@@ -108,7 +114,7 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 ```
 
 3. 返回的 `id` 是审批 ID，不是任务 ID。模型不能批准自己的提议。先在本机核对文件差异。批准文件并不批准命令；拒绝文件则不创建关联任务。审批请求最多保留 10 分钟。
-4. `review_status` 状态为 `done` 时，编辑结果包含 `checkpoint`。如果提交了 `verifyCommand`，先检查 `verificationError` 和 `verification`。`pending` 表示尚未启动，使用 `result.verificationReviewId` 跟踪关联命令，不要重复提交。获准或自动启动后，用 `result.jobId` 读取 `job_logs`。只有 `passed` 且 `code: 0` 才算测试通过。命令失败并不意味着自动回滚，先保留现场，必要时用 `checkpoint_restore`。
+4. `review_status` 状态为 `done` 时，编辑结果包含 `checkpoint`。如果提交了 `verifyCommand`，先检查 `verificationError` 和 `verification`。`pending` 表示尚未启动，使用 `result.verificationReviewId` 跟踪关联命令，不要重复提交。验证启动后，`propose_changes` 或查询编辑、关联命令的 `review_status` 会在 `result.verificationResult` 返回状态、退出码和末尾 8000 个日志字符。默认等验证 5 秒，`waitSeconds` 可设为 0–20。仍在运行或需要更多输出时才用 `result.jobId` 读取 `job_logs`。未指定 `verifyCommand` 不会执行命令。只有 `passed` 且 `code: 0` 才算测试通过。命令失败并不意味着自动回滚，先保留现场，必要时用 `checkpoint_restore`。
 5. 用 `job_start` 提交 `{ "command": "node preview.mjs", "timeoutSec": 3600 }`，按全局权限等待审批或直接取得任务 ID。实际启动后，检查服务日志再调用 `browser_test`：
 
 ```json

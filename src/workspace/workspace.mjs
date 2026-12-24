@@ -101,19 +101,36 @@ export class Workspace {
     return fs.readFileSync(file);
   }
   read(rel, from = 1, limit = 250) {
-    const b = this.bytes(rel);
-    const source = text(b);
-    const lines = source.split(/\r?\n/);
-    const part = lines.slice(from - 1, from - 1 + limit).join('\n');
-    return {
-      path: rel,
-      sha256: hash(b),
-      lines: lines.length,
-      eol: source.includes('\r\n') ? (/(?<!\r)\n/.test(source) ? 'mixed' : 'CRLF') : 'LF',
-      from,
-      truncated: part.length > 60000 || from - 1 + limit < lines.length,
-      text: clip(part, 60000),
-    };
+    return this.excerpts([{ path: rel, from, to: from + limit - 1 }], 60000)[0];
+  }
+  excerpts(ranges, maxChars = 9000) {
+    // Multiple ranges of the same file must refer to one snapshot and hash.
+    const byPath = new Map();
+    for (const [index, range] of ranges.entries()) {
+      if (!byPath.has(range.path)) byPath.set(range.path, []);
+      byPath.get(range.path).push({ ...range, index });
+    }
+    const results = [];
+    for (const [path, group] of byPath) {
+      const b = this.bytes(path);
+      const source = text(b);
+      const lines = source.split(/\r?\n/);
+      const sha256 = hash(b);
+      const eol = source.includes('\r\n') ? (/(?<!\r)\n/.test(source) ? 'mixed' : 'CRLF') : 'LF';
+      for (const { index, from, to } of group) {
+        const part = lines.slice(from - 1, to).join('\n');
+        results[index] = {
+          path,
+          sha256,
+          lines: lines.length,
+          eol,
+          from,
+          truncated: part.length > maxChars || to < lines.length,
+          text: clip(part, maxChars),
+        };
+      }
+    }
+    return results;
   }
   *walk(start = '.', depth = 40, dirs = false) {
     let scanned = 0;
@@ -138,32 +155,41 @@ export class Workspace {
     };
     yield* visit(this, start, depth);
   }
-  search({ query, regex = false, matchCase = false, dir = '.', suffix = '', limit = 60 }) {
+  search({ query, queries, paths, regex = false, matchCase = false, dir = '.', suffix = '', limit = 60 }) {
     const hits = [];
     let bytes = 0,
       scanned = 0;
-    const re = regex ? RE2JS.compile(query, matchCase ? 0 : RE2JS.CASE_INSENSITIVE) : null;
-    const q = matchCase ? query : query.toLowerCase();
+    const normalize = (s) => (matchCase ? s : s.toLowerCase());
+    const patterns = [...new Set(queries ?? [query])].map((term) => {
+      const pattern = regex ? RE2JS.compile(term, matchCase ? 0 : RE2JS.CASE_INSENSITIVE) : normalize(term);
+      return { term, test: (line) => (regex ? pattern.test(line) : line.includes(pattern)) };
+    });
     const until = Date.now() + 4500;
-    for (const rel of this.walk(dir)) {
-      if (Date.now() > until || scanned >= 2000 || bytes >= 24000000)
-        return { hits, scanned, truncated: true };
+    const partial = () => ({ hits, scanned, truncated: true });
+    for (const rel of paths ? new Set(paths) : this.walk(dir)) {
+      if (Date.now() > until || scanned >= 2000 || bytes >= 24000000) return partial();
       if (!rel.endsWith(suffix)) continue;
       let content;
       try {
         const b = this.bytes(rel);
         bytes += b.length;
         content = text(b);
-      } catch {
+      } catch (error) {
+        if (paths) throw error;
         continue;
       }
       scanned++;
       const lines = content.split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
+        if (i % 256 === 0 && Date.now() > until) return partial();
         const line = lines[i];
-        if (re ? re.test(line) : (matchCase ? line : line.toLowerCase()).includes(q))
-          hits.push({ path: rel, line: i + 1, text: clip(line, 350) });
-        if (hits.length >= limit) return { hits, scanned, truncated: true };
+        const target = regex ? line : normalize(line);
+        const matched = patterns.filter((pattern) => pattern.test(target));
+        if (!matched.length) continue;
+        const hit = { path: rel, line: i + 1, text: clip(line, 350) };
+        if (queries) hit.matches = matched.map(({ term }) => term);
+        hits.push(hit);
+        if (hits.length >= limit) return partial();
       }
     }
     return { hits, scanned, truncated: false };

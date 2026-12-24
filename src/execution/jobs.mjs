@@ -161,8 +161,7 @@ export class Jobs {
         ...(local && { command, shell: decision.sandboxed ? '/bin/sh' : commandShell }),
       }));
   }
-  async logs(id, waitSeconds = 0, locale) {
-    const job = this.get(id);
+  async wait(job, waitSeconds) {
     if (waitSeconds && job.status === 'running') {
       let timer;
       try {
@@ -176,6 +175,10 @@ export class Jobs {
         clearTimeout(timer);
       }
     }
+  }
+  async logs(id, waitSeconds = 0, locale) {
+    const job = this.get(id);
+    await this.wait(job, waitSeconds);
     return { ...this.list().find((j) => j.id === id), log: renderLog(job, locale).slice(-32000) };
   }
   async stop(id, reason = 'stopped') {
