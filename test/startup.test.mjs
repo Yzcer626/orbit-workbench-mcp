@@ -78,6 +78,18 @@ test('either launcher can reuse a service; only the local browser gets a single-
   assert.equal((await redeem(expired)).status, 401);
 });
 
+test(
+  'Windows launcher waits for a running App, not its workers',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    await promisify(execFile)(
+      path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-File', 'test/antigravity-launch.ps1'],
+      { cwd: base, windowsHide: true, timeout: 10000 },
+    );
+  },
+);
+
 test('App launch requests the Orbit tab even with Gemini off, without web tickets or browser fallback', async (t) => {
   const { cfg } = await fixture(t);
   const requests = [];

@@ -168,7 +168,7 @@ export const zhCN = {
   'launch.focus': '无法确认地址栏焦点，请手动打开 Gemini。',
   'launch.project': '未确认唯一项目，请在新会话页选定项目后重试。',
   'launch.ambiguous': '检测到多个窗口，请在目标窗口手动打开 Gemini。',
-  'launch.timeout': '等待超时。请完成启动或登录后重试。',
+  'launch.timeout': '等待超时。请打开 Antigravity 窗口，完成登录后重试。',
   'launch.busy': '另一个工作区正在打开 App，请稍后重试。',
   'launch.unsupported': '无法识别 App 控件或运行本机助手。请手动打开 Gemini。',
   'pair.rememberConfidential':

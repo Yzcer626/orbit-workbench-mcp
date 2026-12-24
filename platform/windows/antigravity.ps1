@@ -23,6 +23,7 @@ function Finish([string] $status) {
     [Console]::WriteLine($status)
     exit 0
 }
+$sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $exe = Join-Path $env:LOCALAPPDATA 'Programs\antigravity\Antigravity.exe'
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { Finish 'missing' }
 # Load UI Automation while Windows validates the signature. No window is touched
@@ -64,8 +65,11 @@ function Wait-For($query, $seconds = 2) {
         Start-Sleep -Milliseconds 55
     } while ([DateTime]::UtcNow -lt $deadline)
 }
+function Get-AppProcesses {
+    Get-Process -Name Antigravity -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId -and $_.Path -eq $exe }
+}
 function Get-Window {
-    $apps = @(Get-Process -Name Antigravity -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path -eq $exe })
+    $apps = @(Get-AppProcesses | Where-Object { $_.MainWindowHandle -ne 0 })
     if ($apps.Count -gt 1) { Finish 'ambiguous' }
     if ($apps.Count) {
         # Electron can own multiple top-level windows in one process.
@@ -78,6 +82,32 @@ function Get-Window {
         if ($windows.Count -gt 1) { Finish 'ambiguous' }
         if ($windows.Count) { return [IntPtr]$windows[0].Current.NativeWindowHandle }
     }
+}
+function Test-AppRunning {
+    # The App can be running before its window is ready. Electron workers and
+    # agy-node sidecars use the same executable and can outlive the App.
+    $apps = @(Get-AppProcesses)
+    if (!$apps.Count) { return $false }
+    try {
+        $filter = "Name = 'Antigravity.exe' AND SessionId = $sessionId"
+        $processes = Get-CimInstance Win32_Process -Filter $filter -Property ProcessId,CommandLine -ErrorAction Stop
+        $workers = @($processes | Where-Object {
+            $_.CommandLine -match '\s--type=|\s--import=\S*[/\\]sidecar_sdk[/\\]|\s"?sidecars[/\\]'
+        })
+        return [bool]($apps | Where-Object { !$_.HasExited -and $_.Id -notin $workers.ProcessId })
+    } catch {
+        # If process details are unavailable, wait rather than launch twice.
+        return $true
+    }
+}
+function Get-OrStartWindow {
+    $hwnd = Get-Window
+    if ($hwnd) { return $hwnd }
+    if (!(Test-AppRunning)) {
+        # Visible on purpose: the local user requested this interactive application.
+        Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe)
+    }
+    return Wait-For { Get-Window } 24
 }
 function Get-Toolbar {
     $win = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
@@ -200,12 +230,7 @@ function Select-Project {
     if (!(Wait-For { Find-UI $bar $descendants Button "Select project, current: $ProjectName" })) { Finish 'project' }
 }
 function Open-Browser {
-    $hwnd = Get-Window
-    if (!$hwnd) {
-        # Visible on purpose: the local user requested this interactive application.
-        Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe)
-        $hwnd = Wait-For { Get-Window } 24
-    }
+    $hwnd = Get-OrStartWindow
     if (!$hwnd) { Finish 'timeout' }
     if ([OrbitWindow]::IsIconic($hwnd)) { $null = [OrbitWindow]::ShowWindowAsync($hwnd, 9) }
     $null = [OrbitWindow]::SetForegroundWindow($hwnd)

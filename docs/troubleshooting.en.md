@@ -5,6 +5,7 @@
 ## Launch and workspace
 
 - **No console:** keep the initial terminal open. Open the full private URL including `#` in a trusted local browser. Check Node.js 22.18+, npm and network access. Retry the launcher or run `npm ci --ignore-scripts` in Orbit's directory.
+- **Multiple Antigravity processes in Task Manager:** a single window can have separate rendering, GPU and plugin processes. Orbit reuses the only App window in your Windows session. If the App is running but its window is not ready, Orbit waits up to 24 seconds instead of starting it again. If it times out, bring up the Antigravity window and retry.
 - **No plugin tab:** use the Windows App, not the IDE. [Load the plugin](antigravity.en.md), enable hooks and restart its MCP server. Log access is separate.
 - **Can't switch:** stop active jobs. Confirm which service holds the target folder before stopping it. Every authorized client follows the switch.
 - **Sandbox unavailable:** run Doctor and check the [Linux or default WSL 2 prerequisites](permissions.en.md). Orbit does not fall back to the host.

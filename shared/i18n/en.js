@@ -178,7 +178,7 @@ export const en = {
   'launch.focus': 'Could not focus the address bar. Open Gemini manually.',
   'launch.project': 'Project not confirmed. Select it on the new conversation page and retry.',
   'launch.ambiguous': 'Multiple windows found. Open Gemini in the intended one.',
-  'launch.timeout': 'Timed out. Finish starting or signing in, then retry.',
+  'launch.timeout': 'Timed out. Open the Antigravity window, sign in if needed, then retry.',
   'launch.busy': 'Another workspace is opening the App. Try again shortly.',
   'launch.unsupported': 'App controls or local helper unavailable. Open Gemini manually.',
   'pair.rememberConfidential':
