@@ -14,6 +14,7 @@ import {
   reviewTitle,
   diff,
 } from '../shared.js';
+const reviewImageCache = new Map();
 export function reviewList(ctx, items) {
   const { master, api, go, refresh } = ctx;
   return master(
@@ -27,8 +28,11 @@ export function reviewList(ctx, items) {
       );
       if (r.error) box.append(el('p', 'danger', t.message(r.error)));
       if (r.detail && r.kind === 'job') {
-        const { command, ...details } = JSON.parse(r.detail);
-        box.append(el('pre', 'command-line', command), pre(t.details(details)));
+        const parsed = parseOutput(r.detail);
+        if (parsed && typeof parsed === 'object' && 'command' in parsed) {
+          const { command, ...details } = parsed;
+          box.append(el('pre', 'command-line', command), pre(t.details(details)));
+        } else box.append(pre(r.detail));
       } else if (r.detail)
         box.append(
           ['edit', 'restore'].includes(r.kind)
@@ -52,9 +56,31 @@ export function reviewList(ctx, items) {
       if (r.screenshot) {
         const img = el('img');
         img.alt = t('qa');
-        const image = await api(`images/${r.id}`);
-        img.src = `data:${image.mimeType};base64,${image.data}`;
-        box.append(img);
+        const key = `${ctx.data.projectId}:${r.id}`;
+        let src = reviewImageCache.get(key);
+        if (!src) {
+          const image = await api(`images/${r.id}`);
+          src = `data:${image.mimeType};base64,${image.data}`;
+          if (reviewImageCache.size >= 20) {
+            const oldest = reviewImageCache.keys().next().value;
+            if (oldest !== undefined) reviewImageCache.delete(oldest);
+          }
+          reviewImageCache.set(key, src);
+        }
+        img.src = src;
+        const trigger = button(
+          img,
+          () => {
+            const full = el('img', 'shot-zoom');
+            full.alt = t('qa');
+            full.src = src;
+            ctx.dialog(t('qa'), full);
+          },
+          'shot-trigger',
+        );
+        trigger.title = t('zoomImage');
+        trigger.setAttribute('aria-label', t('zoomImage'));
+        box.append(trigger);
       }
       if (r.status === 'pending') {
         const decide = async (action) => {

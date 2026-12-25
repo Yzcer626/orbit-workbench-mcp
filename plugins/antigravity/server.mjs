@@ -1,4 +1,4 @@
-import { inlineStyles } from '../../src/integrations/styles.mjs';
+import { inlineStyles, orbitBrandHtml } from '../../src/integrations/styles.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +36,7 @@ export function documentHtml() {
     'ui/shared.js',
     'ui/pages/startup.js',
     'ui/pages/settings.js',
+    'ui/pages/conversations-dialogs.js',
     'ui/pages/conversations.js',
     'ui/pages/dashboard.js',
     'ui/pages/connections.js',
@@ -50,17 +51,19 @@ export function documentHtml() {
     .map((file) => stripInlineImports(read(file), file))
     .join('\n')
     .replace(/<\/script/gi, '<\\/script');
+  const locale = preferredLocale(home) || 'zh-CN';
   const logo = Buffer.from(read('ui/assets/orbit.svg')).toString('base64');
+  const initialGate = `<div id="gate"><section class="gate-hero">${orbitBrandHtml('gate-brand')}<p class="gate-message hint">${translator(locale)('connecting')}</p></section></div>`;
   return read('ui/index.html')
-    .replace('lang="zh-CN"', `lang="${preferredLocale(home) || 'zh-CN'}"`)
+    .replace('lang="zh-CN"', `lang="${locale}"`)
     .replace(/<link [^>]+>/g, '')
     .replace('src="/orbit.svg"', `src="data:image/svg+xml;base64,${logo}"`)
-    .replace('<body class="console">', '<body><div id="gate">Orbit …</div><div class="console" hidden>')
+    .replace('<body class="console">', `<body>${initialGate}<div class="console" hidden>`)
     .replace('</body>', '</div></body>')
     .replace(
       '<script type="module" src="/app.js"></script>',
       () =>
-        `<style>${inlineStyles()}#gate{padding:14px}</style><script type="module">const orbitAppInstance = ${JSON.stringify(appInstance)};
+        `<style>${inlineStyles()}</style><script type="module">const orbitAppInstance = ${JSON.stringify(appInstance)};
 ${script}</script>`,
     );
 }

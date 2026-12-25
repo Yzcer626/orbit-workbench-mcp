@@ -48,10 +48,11 @@ export function dashboard(ctx) {
         button(t('reviewAction'), () => go('reviews', r.id), 'primary'),
       ),
     ),
+    open.length > 4 && button(t('viewAllPending', { count: open.length }), () => go('pending'), 'outline'),
     ...jobs.map((j) =>
       row(
-        j.name,
-        '',
+        el('span', 'mono', j.command || j.name),
+        j.command && j.name && j.command !== j.name ? j.name : '',
         badge(j.status),
         button(t('jobLogs'), () => go('jobs', j.id), 'outline'),
       ),

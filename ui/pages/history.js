@@ -89,7 +89,7 @@ export function historyViews(ctx) {
                 a.code === undefined ? null : pill(t('exitCode') + ' ' + a.code),
               ),
             )
-          : [empty('—')]),
+          : [empty(t('empty'))]),
       ),
   };
 }

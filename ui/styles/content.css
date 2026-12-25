@@ -1,8 +1,8 @@
 .split,
 .compare {
   display: grid;
-  grid-template-columns: minmax(200px, 28%) minmax(0, 1fr);
-  gap: 22px;
+  grid-template-columns: minmax(185px, 23%) minmax(0, 1fr);
+  gap: 16px;
   align-items: start;
 }
 .compare {
@@ -10,11 +10,15 @@
 }
 .split > .list {
   border-right: 1px solid var(--line);
-  padding-right: 14px;
+  padding-right: 10px;
   position: sticky;
   top: 0;
-  max-height: calc(100dvh - 210px);
+  max-height: calc(100dvh - 172px);
   overflow: auto;
+}
+.list-toggle[aria-pressed='true'] {
+  background: var(--chip);
+  color: var(--accent);
 }
 .list button.item {
   text-align: left;
@@ -50,7 +54,7 @@
   line-height: 1.55;
 }
 .document {
-  padding: 4px 0 20px;
+  padding: 0 0 14px;
 }
 .document p {
   line-height: 1.75;
@@ -70,10 +74,10 @@
 }
 details {
   border-bottom: 1px solid var(--line);
-  padding: 5px 0;
+  padding: 3px 0;
 }
 summary {
-  padding: 8px 4px;
+  padding: 6px 4px;
   list-style: none;
   border-radius: 6px;
 }
@@ -87,12 +91,17 @@ details[open] > summary:before {
   transform: rotate(90deg);
 }
 details[open] > .stack {
-  padding: 10px 4px;
+  padding: 6px 2px;
+}
+details[open] > .stack:has(> .diff) {
+  padding: 4px 0;
+  gap: 8px;
 }
 .diff {
   border: 1px solid var(--line);
   font:
-    0.9rem/1.65 Consolas,
+    0.88rem/1.55 Consolas,
+    'Cascadia Mono',
     monospace;
   white-space: pre-wrap;
   border-radius: var(--radius);
@@ -100,7 +109,7 @@ details[open] > .stack {
 }
 .diff > div {
   display: grid;
-  grid-template-columns: 42px 42px 1fr;
+  grid-template-columns: minmax(42px, auto) minmax(42px, auto) minmax(0, 1fr);
 }
 .diff span {
   padding: 0 5px;
@@ -117,11 +126,33 @@ details[open] > .stack {
 }
 .sticky {
   position: sticky;
-  bottom: -18px;
+  bottom: -14px;
   z-index: 1;
   background: var(--bg);
-  padding: 10px 0;
+  padding: 8px 0;
   border-top: 1px solid var(--line);
+}
+.shot-trigger {
+  display: inline-block;
+  padding: 0;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  cursor: zoom-in;
+  max-width: 100%;
+}
+.shot-trigger img {
+  display: block;
+  border-radius: 0;
+}
+dialog:has(.shot-zoom) {
+  width: min(1120px, 96vw);
+}
+.shot-zoom {
+  width: 100%;
+  height: auto;
+  display: block;
 }
 footer {
   border-top: 1px solid var(--line);
@@ -260,13 +291,91 @@ dialog > .sectionhead {
   max-height: 40vh;
   overflow: auto;
 }
+#toast.danger {
+  border-color: var(--minus);
+}
 #offline {
   background: var(--chip);
   color: var(--minus);
   padding: 8px 16px;
 }
+#gate {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px;
+  overflow: auto;
+  background: var(--bg);
+}
+.gate-hero {
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 16px;
+}
+.gate-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+.gate-brand img,
+.gate-brand .brand-mark {
+  width: 64px;
+  height: 64px;
+  border-radius: 0;
+  stroke: none;
+  filter: drop-shadow(0 8px 24px var(--shadow));
+}
+.gate-brand svg:not(.brand-mark),
+.gate-brand .brand-word {
+  width: 88px;
+  height: auto;
+  fill: var(--high);
+  stroke: none;
+}
+.gate-message {
+  font-size: 0.98rem;
+  line-height: 1.65;
+  color: var(--text);
+  max-width: 38ch;
+}
+.gate-message.hint {
+  color: var(--muted);
+}
+.gate-actions {
+  margin-top: 6px;
+  display: flex;
+  justify-content: center;
+}
+.gate-actions button {
+  min-height: 38px;
+  padding: 8px 22px;
+  font-weight: 550;
+}
+.brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  stroke: none;
+}
+.brand-word {
+  width: 52px;
+  height: auto;
+  fill: var(--high);
+  stroke: none;
+}
 .pair {
-  padding: 9vh 18px;
+  padding: 8vh 18px;
 }
 .pair section {
   background: var(--pop);
@@ -275,8 +384,9 @@ dialog > .sectionhead {
   border: 1px solid var(--edge);
   border-radius: 14px;
   padding: 24px;
+  box-shadow: 0 10px 36px var(--shadow);
   display: grid;
-  gap: 16px;
+  gap: 14px;
 }
 .pair button {
   width: 100%;

@@ -8,12 +8,12 @@ header,
 footer {
   flex: none;
   background: var(--sub);
-  padding: 8px 14px;
+  padding: 6px 12px;
   gap: 10px;
 }
 header {
   border-bottom: 1px solid var(--line);
-  min-height: 48px;
+  min-height: 44px;
 }
 /* Equal side columns keep the workspace name centered regardless of connection text. */
 .brand,
@@ -149,10 +149,10 @@ nav {
   display: flex;
   flex-direction: column;
   background: var(--sub);
-  width: 210px;
+  width: 192px;
   flex: none;
   border-right: 1px solid var(--line);
-  padding: 12px 9px;
+  padding: 10px 8px;
   overflow: auto;
 }
 nav button {
@@ -181,7 +181,11 @@ nav hr:last-of-type {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
+}
+.subnav:has(+ .stack) {
+  max-width: 1200px;
+  margin: 0 auto 10px;
 }
 .subnav button {
   font-size: 0.93rem;
@@ -198,19 +202,19 @@ main {
   flex-direction: column;
 }
 #heading {
-  padding: 12px 22px;
+  padding: 9px 18px;
   border-bottom: 1px solid var(--line);
-  min-height: 55px;
+  min-height: 46px;
 }
 #content {
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 18px 24px;
+  padding: 14px 18px;
   outline: none;
   scrollbar-gutter: stable;
 }
 #content > .stack {
-  max-width: 1040px;
+  max-width: 1200px;
   margin: auto;
 }

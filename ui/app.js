@@ -57,6 +57,10 @@ let tab = parentTab(savedTab) ? savedTab : 'home',
   closeMenu,
   generation = 0,
   serial = 0,
+  pendingRender = false,
+  listCollapsed = false,
+  dialogDismissible = true,
+  backdropDown = false,
   toastTimer;
 const selected = {},
   scroll = {};
@@ -89,8 +93,10 @@ const ctx = {
     return state.handoffs;
   },
 };
-function toast(text) {
+function toast(text, cls = '') {
   clearTimeout(toastTimer);
+  $('toast').className = cls;
+  $('toast').role = cls === 'danger' ? 'alert' : 'status';
   $('toast').hidden = false;
   $('toast').textContent = text;
   toastTimer = setTimeout(() => ($('toast').hidden = true), 5000);
@@ -103,7 +109,7 @@ function error(e) {
     msg.role = 'alert';
     $('detail').prepend(msg);
     modal.scrollTop = 0;
-  } else toast(t.message(e.message));
+  } else toast(t.message(e.message), 'danger');
 }
 window.addEventListener('orbit-error', (e) => {
   if (e instanceof CustomEvent) error(e.detail);
@@ -120,12 +126,22 @@ document.addEventListener('pointerdown', (e) => {
 function api(path, data) {
   return platform.api(path, data, t.locale, state?.projectId);
 }
+function setLive(text, cls = '') {
+  const node = $('live');
+  node.textContent = text;
+  node.className = cls;
+  node.title = text;
+  node.setAttribute('aria-label', text);
+}
 function dialog(title, ...nodes) {
   dismissHelp();
+  dialogDismissible = true;
   $('dialogTitle').replaceChildren(title);
   $('detail').replaceChildren(...nodes.filter((n) => n !== false && n != null));
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
+  const focusable = $('detail').querySelector('[autofocus]');
+  if (focusable instanceof HTMLElement) focusable.focus({ preventScroll: true });
 }
 function close() {
   modal.close();
@@ -142,6 +158,7 @@ function confirmAction(
     typeof message === 'string' ? hint(message) : message,
     flex(button(action, run, danger ? 'outline danger' : 'primary'), button(t('cancel'), close)),
   );
+  dialogDismissible = !danger;
 }
 function stopOrbit() {
   confirmAction(
@@ -162,7 +179,18 @@ function stopOrbit() {
   );
 }
 $('close').onclick = close;
-modal.onclose = () => $('detail').replaceChildren();
+modal.onpointerdown = (e) => {
+  backdropDown = e.target === modal;
+};
+modal.onclick = (e) => {
+  if (backdropDown && e.target === modal && dialogDismissible) close();
+  backdropDown = false;
+};
+modal.onclose = () => {
+  dialogDismissible = true;
+  backdropDown = false;
+  $('detail').replaceChildren();
+};
 function copySelection(value) {
   // The Antigravity iframe may not have clipboard-write permission. Keep
   // this synchronous with the click and inside the active modal, if any.
@@ -228,9 +256,10 @@ function split(list, body, show = !!selected[tab]) {
     'back',
     'back',
   );
+  const compact = ['reviews', 'jobs', 'history'].includes(parentTab(tab));
   return el(
     'div',
-    'split' + (show ? ' show' : ''),
+    'split' + (compact ? ' compact' : '') + (show ? ' show' : '') + (listCollapsed ? ' collapsed' : ''),
     el('div', 'list', list),
     el('article', 'document', back, body),
   );
@@ -325,30 +354,60 @@ async function render(reset = false) {
   const parent = parentTab(tab);
   const title = t(tab === 'connect' ? tab : parent);
   const tip = pageHelp[tab] || pageHelp[parent];
-  $('heading').replaceChildren(
+  const headingLeft = () =>
     flex(
       tab === 'connect' && tool('back', t('backHome'), () => go('home')),
       el('h1', '', title),
       tip && help(title, t(tip)),
-    ),
-    tool('refresh', t('refresh'), () => refresh(true)),
-  );
+    );
+  const refreshBtn = () => tool('refresh', t('refresh'), () => refresh(true));
+  $('heading').replaceChildren(headingLeft(), refreshBtn());
   for (const node of $('nav').children) {
     if (node.getAttribute('data-tab') === parent) node.setAttribute('aria-current', 'page');
     else node.removeAttribute('aria-current');
   }
   const top = reset ? scroll[tab] || 0 : $('content').scrollTop;
+  const listTop = reset ? 0 : $('content').querySelector('.split > .list')?.scrollTop || 0;
+  const prevLog = !reset ? $('content').querySelector('pre[data-job]') : null;
+  const logJob = prevLog?.getAttribute('data-job');
+  const logTop = prevLog?.scrollTop || 0;
+  const logFollow = prevLog ? prevLog.scrollHeight - prevLog.scrollTop <= prevLog.clientHeight + 8 : false;
   const view = await views[tab]();
   if (n !== generation) return;
+  if (view.classList?.contains('split')) {
+    const toggleList = tool('sidebar', t(listCollapsed ? 'showList' : 'hideList'), () => {
+      listCollapsed = !listCollapsed;
+      const splitNode = $('content').querySelector('.split');
+      splitNode?.classList.toggle('collapsed', listCollapsed);
+      const labelText = t(listCollapsed ? 'showList' : 'hideList');
+      toggleList.title = labelText;
+      toggleList.setAttribute('aria-label', labelText);
+      toggleList.setAttribute('aria-pressed', String(listCollapsed));
+    });
+    toggleList.classList.add('list-toggle');
+    toggleList.setAttribute('aria-pressed', String(listCollapsed));
+    $('heading').replaceChildren(headingLeft(), flex(toggleList, refreshBtn()));
+  }
   const nested =
     parent !== 'home' && tabs[parent].length > 1 && (parent !== 'jobs' || state.jobs.length > 0);
-  const focused = document.activeElement.closest('.subnav');
+  const focusedSubnav = document.activeElement?.closest('.subnav');
+  const focusedList = !reset && document.activeElement?.closest('.split > .list');
   $('content').replaceChildren(...(nested ? [subnav(parent), view] : [view]));
-  if (focused) {
+  if (focusedSubnav) {
     const target = $('content').querySelector('.subnav [aria-pressed=true]');
+    if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+  } else if (focusedList) {
+    const target = $('content').querySelector('.split > .list button.item.selected');
     if (target instanceof HTMLElement) target.focus({ preventScroll: true });
   }
   $('content').scrollTop = top;
+  const nextList = $('content').querySelector('.split > .list');
+  if (nextList) nextList.scrollTop = listTop;
+  if (logJob) {
+    const nextLog = $('content').querySelector('pre[data-job]');
+    if (nextLog?.getAttribute('data-job') === logJob)
+      nextLog.scrollTop = logFollow ? nextLog.scrollHeight : logTop;
+  }
 }
 function chrome() {
   const p = ctx.permissions;
@@ -413,15 +472,22 @@ async function refresh(force = false) {
     if (!next.sessions.some((s) => s.id === session)) session = 'console';
     state = next;
     $('offline').hidden = true;
-    $('live').textContent = t('connected');
-    $('live').className = '';
+    setLive(t('connected'));
     chrome();
-    if (
+    const selection = document.getSelection();
+    const selecting = !force && !!selection?.toString() && $('content').contains(selection.anchorNode);
+    const shouldRender =
       force ||
+      pendingRender ||
       (tab === 'chat' && historyChanged && !modal.open) ||
-      (changed && !['chat', 'settings'].includes(tab))
-    )
-      await render();
+      (changed && !['chat', 'settings'].includes(tab));
+    if (shouldRender) {
+      if (selecting) pendingRender = true;
+      else {
+        pendingRender = false;
+        await render();
+      }
+    }
     for (const timer of document.querySelectorAll('[data-started]'))
       timer.textContent = jobDuration(Number(timer.getAttribute('data-started')));
     const live = document.querySelector('pre[data-job]');
@@ -438,8 +504,7 @@ async function refresh(force = false) {
     if (n !== serial || (platform.embedded && !state)) return;
     $('offline').textContent = t.message(e.message);
     $('offline').hidden = false;
-    $('live').className = 'lost';
-    $('live').textContent = t('offline');
+    setLive(t('offline'), 'lost');
   }
 }
 function buildNavigation() {
@@ -448,6 +513,7 @@ function buildNavigation() {
   $('switch-workspace').setAttribute('aria-label', t('switchWorkspace'));
   $('switch-workspace').onclick = () => workspacePicker(ctx);
   $('close').setAttribute('aria-label', t('close'));
+  $('nav').setAttribute('aria-label', t('workbench'));
   $('nav').replaceChildren();
   $('toast').hidden = true;
   for (const key of Object.keys(tabs)) {
@@ -461,10 +527,12 @@ function buildNavigation() {
   }
 }
 // A new browser may not yet know the preference stored by another console.
-$('live').textContent = platform.preferences?.getItem('lang') ? t('connecting') : '…';
+setLive(platform.preferences?.getItem('lang') ? t('connecting') : '…');
 function resetConsole() {
   ++serial;
   ++generation;
+  pendingRender = false;
+  listCollapsed = false;
   close();
   dismissHelp();
   closeMenu?.(false);

@@ -12,7 +12,7 @@ import {
   InvalidTargetError,
   InvalidTokenError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { inlineStyles } from '../integrations/styles.mjs';
+import { inlineStyles, orbitBrandHtml } from '../integrations/styles.mjs';
 import path from 'node:path';
 
 import { preferredLocale } from '../startup/preferences.mjs';
@@ -235,7 +235,7 @@ export class Provider {
     res.type('html').send(
       `<!doctype html><html lang="${t.locale}"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t('pair.title')}</title>
 <style>${inlineStyles()}</style>
-<body class="pair"><section><small>ORBIT / MCP · ${t('preset.global')} · ${t.value('mode', this.w.permissions.resolve().mode)}</small>
+<body class="pair"><section>${orbitBrandHtml()}<small>ORBIT / MCP · ${t('preset.global')} · ${t.value('mode', this.w.permissions.resolve().mode)}</small>
 <h1>${safe(t('pair.prompt', { project: path.basename(this.w.cfg.root) }))}</h1>
 <p>${t('field.project')} · ${safe(this.w.cfg.projectId)}</p>
 <p>${t('pair.service')}</p>
@@ -243,7 +243,7 @@ export class Provider {
 <p>${t(this.reconnect ? policy : 'pair.temporary')}</p>
 <p>${t('pair.check')}</p><code>${safe(params.redirectUri)}</code>
 <form method="post" action="/consent"><input type="hidden" name="nonce" value="${nonce}">
-<p>${t('pair.code')}</p><input name="pair" required type="password" autocomplete="off" placeholder="${t('pairingCode')}">
+<label for="pair">${t('pair.code')}</label><input id="pair" name="pair" required type="password" autocomplete="off" placeholder="${t('pairingCode')}">
 <button>${t('pair.submit')}</button></form><p>${t('pair.cancel')}</p></section></html>`,
     );
   }
@@ -384,15 +384,22 @@ function returnToGemini(res, location, t) {
   const target = safe(location);
   res.set(
     'Content-Security-Policy',
-    "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   );
   res.type('html').send(
     `<!doctype html><html lang="${t.locale}"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${t('pair.title')}</title><meta http-equiv="refresh" content="0;url=${target}"></head>
-<body><main><h1>${t('pair.returning')}</h1><p>${t('pair.once')}</p>
-<a rel="noreferrer" href="${target}">${t('pair.continue')}</a></main></body></html>`,
+<title>${t('pair.title')}</title><meta http-equiv="refresh" content="0;url=${target}">
+<style>${inlineStyles()}</style></head>
+<body class="pair"><section>${orbitBrandHtml()}<h1>${t('pair.returning')}</h1><p>${t('pair.once')}</p>
+<a rel="noreferrer" href="${target}">${t('pair.continue')}</a></section></body></html>`,
   );
+}
+function consentFailedPage(t) {
+  return `<!doctype html><html lang="${t.locale}"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${t('pair.title')}</title><style>${inlineStyles()}</style></head>
+<body class="pair"><section>${orbitBrandHtml()}<h1>${t('pair.title')}</h1><p class="danger">${t('pair.failed')}</p></section></body></html>`;
 }
 export function mountAuth(app, provider) {
   const issuerUrl = new URL(provider.cfg.issuer);
@@ -464,10 +471,16 @@ export function mountAuth(app, provider) {
         if (html) return returnToGemini(res, location, translator(preferredLocale(provider.cfg.storage)));
         res.redirect(303, location);
       } catch {
-        res
-          .status(403)
-          .type('text')
-          .send(translator(preferredLocale(provider.cfg.storage))('pair.failed'));
+        const t = translator(preferredLocale(provider.cfg.storage));
+        res.vary('Accept');
+        if (req.accepts('text/plain', 'text/html') === 'text/html') {
+          res.set(
+            'Content-Security-Policy',
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+          );
+          return res.status(403).type('html').send(consentFailedPage(t));
+        }
+        res.status(403).type('text').send(t('pair.failed'));
       }
     },
   );

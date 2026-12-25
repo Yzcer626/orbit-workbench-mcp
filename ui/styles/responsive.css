@@ -35,6 +35,47 @@
   .item-actions > button:not(.item) {
     display: none;
   }
+  .split.compact:not(.collapsed) {
+    grid-template-columns: clamp(144px, 17%, 200px) minmax(0, 1fr);
+    gap: 12px;
+  }
+  .split:has(.diff):not(.collapsed) {
+    grid-template-columns: clamp(140px, 15%, 185px) minmax(0, 1fr);
+    gap: 12px;
+  }
+  .split.compact > .list,
+  .split:has(.diff) > .list {
+    padding-right: 8px;
+  }
+  .split.compact > .list button.item,
+  .split:has(.diff) > .list button.item {
+    padding: 6px 8px;
+    font-size: 0.91rem;
+  }
+  .split.compact > .list .item .stack,
+  .split:has(.diff) > .list .item .stack {
+    gap: 4px;
+  }
+  .split.compact > .list .item strong,
+  .split:has(.diff) > .list .item strong {
+    line-height: 1.38;
+  }
+  .split.compact > .list .item small,
+  .split:has(.diff) > .list .item small {
+    margin-top: 2px;
+    font-size: 0.81rem;
+  }
+  .split.compact > .list .item .pill,
+  .split:has(.diff) > .list .item .pill {
+    font-size: 0.8rem;
+    padding: 1px 7px;
+  }
+  .split.collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .split.collapsed > .list {
+    display: none;
+  }
 }
 @media (max-width: 720px) {
   .split {
@@ -52,6 +93,9 @@
   }
   .back {
     display: flex;
+  }
+  .list-toggle {
+    display: none;
   }
   #content {
     padding: 12px;
@@ -110,7 +154,7 @@
     gap: 12px;
   }
   .diff > div {
-    grid-template-columns: 27px 27px 1fr;
+    grid-template-columns: minmax(32px, auto) minmax(32px, auto) minmax(0, 1fr);
   }
   .diff span {
     padding: 0 2px;

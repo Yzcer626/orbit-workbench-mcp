@@ -10,3 +10,13 @@ export function inlineStyles() {
     readStyle(file),
   );
 }
+export function orbitBrandHtml(cls = 'brand-lockup') {
+  const mark = readStyle('assets/orbit.svg').replace(
+    '<svg ',
+    '<svg class="brand-mark" aria-hidden="true" ',
+  );
+  const word = readStyle('index.html')
+    .match(/<svg viewBox="0 0 90 32"[\s\S]*?<\/svg>/)?.[0]
+    ?.replace('<svg ', '<svg class="brand-word" ');
+  return `<div class="${cls}" role="img" aria-label="Orbit">${mark}${word || ''}</div>`;
+}

@@ -36,6 +36,7 @@ const symbols = {
   back: 'm13 5-7 7 7 7M6 12h15',
   more: 'M12 5v.3M12 12v.3M12 19v.3',
   chevron: 'm7 14 5-5 5 5',
+  sidebar: 'M3 5q0-2 2-2h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2zM9 3v18',
 };
 export function icon(key) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

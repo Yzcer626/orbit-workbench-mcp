@@ -1,6 +1,7 @@
 import { startupSettings } from './startup.js';
 import {
   t,
+  modal,
   el,
   button,
   flex,
@@ -105,7 +106,7 @@ export function settings(ctx) {
           async () => {
             ctx.dialog(t('doctor'), hint(t('checking')));
             const result = await ctx.api('diagnostics');
-            if (document.querySelector('dialog').open) ctx.dialog(t('doctor'), pre(t.details(result)));
+            if (modal.open) ctx.dialog(t('doctor'), pre(t.details(result)));
           },
           'outline',
         ),

@@ -5,7 +5,7 @@
   border-radius: 12px;
 }
 .overview .row {
-  padding: 16px 0;
+  padding: 12px 0;
   border-color: var(--edge);
 }
 .overview .row:last-child {
@@ -21,7 +21,7 @@
 }
 .summary {
   flex: 1 1 190px;
-  padding: 16px 18px;
+  padding: 12px 16px;
   border: 1px solid var(--edge);
   border-radius: 12px;
   gap: 10px;
@@ -30,8 +30,8 @@
   color: var(--accent);
 }
 #content > .control-page {
-  max-width: 900px;
-  gap: 16px;
+  max-width: 980px;
+  gap: 14px;
   container-type: inline-size;
 }
 .control-group {
