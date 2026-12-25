@@ -175,3 +175,26 @@ test('explicit edits of ignored outputs and project settings follow only the glo
   assert.deepEqual([...ws.walk()], ['.gitignore']);
   assert.throws(() => create('../outside'));
 });
+
+test('walk propagates validated dirs and nested .gitignore while skipping links, hardlinks and nested repos', async (t) => {
+  const { ws, write, root, storage } = await fixture(t, { ignore: ['top-ignore/'] });
+  write('.gitignore', 'ignored-dir/\n*.log\n');
+  write('src/.gitignore', 'secret-local.ts\n');
+  write('src/a.ts', 'export const a = 1;');
+  write('src/secret-local.ts', 'skip');
+  write('src/nested/b.ts', 'export const b = 2;');
+  write('src/nested/debug.log', 'skip');
+  write('ignored-dir/x.ts', 'skip');
+  write('top-ignore/y.ts', 'skip');
+  write('nested-repo/code.ts', 'skip');
+  fs.mkdirSync(path.join(root, 'nested-repo', '.git'), { recursive: true });
+  write('src/hl-src.ts', 'export const hl = 1;');
+  fs.linkSync(path.join(root, 'src', 'hl-src.ts'), path.join(root, 'src', 'hardlink.ts'));
+  fs.symlinkSync(storage, path.join(root, 'src', 'junction'), 'junction');
+  assert.deepEqual([...ws.walk('src')], ['src/.gitignore', 'src/a.ts', 'src/nested/b.ts']);
+  assert.deepEqual(
+    [...ws.walk('src', 40, true)],
+    ['src/.gitignore', 'src/a.ts', 'src/nested/', 'src/nested/b.ts'],
+  );
+  assert.deepEqual([...ws.walk('.')], ['.gitignore', 'src/.gitignore', 'src/a.ts', 'src/nested/b.ts']);
+});

@@ -30,6 +30,8 @@ export function sameSecret(a, b) {
 const DAY = 86400;
 const CLIENT_SECRET_LIFETIME = 365 * DAY;
 const REFRESH_IDLE_LIMIT = 90 * DAY;
+const MAX_ACTIVE_ACCESS = 16;
+const MAX_SPENT_REFRESH = 2000;
 const epoch = () => Math.floor(Date.now() / 1000);
 const valid = (entry) => entry && entry.expiresAt > epoch();
 const safe = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -60,6 +62,11 @@ export class Provider {
             'Only official Google Connected Apps callbacks are accepted',
           );
         if (this.clients.size >= 100) throw new InvalidClientMetadataError('Registration limit reached');
+        if (
+          client.token_endpoint_auth_method &&
+          !['client_secret_post', 'none'].includes(client.token_endpoint_auth_method)
+        )
+          throw new InvalidClientMetadataError('Only client_secret_post and none are supported');
         const { client_id, redirect_uris, client_secret, client_secret_expires_at } = client;
         this.clients.set(client_id, {
           client_id,
@@ -281,7 +288,9 @@ export class Provider {
     const access_token = token(),
       expiresAt = Math.min(record.expiresAt, epoch() + 3600);
     const entry = [hash(access_token), expiresAt];
+    record.access = record.access.filter(([, until]) => until > epoch());
     record.access.push(entry);
+    if (record.access.length > MAX_ACTIVE_ACCESS) record.access = record.access.slice(-MAX_ACTIVE_ACCESS);
     this.persist();
     if (refreshed) this.refreshed.add(entry);
     this.observe(refreshed ? 'refresh_token' : 'authorization_code', record.clientId, record, {
@@ -315,6 +324,10 @@ export class Provider {
       // Public clients rotate; replay invalidates the whole authorization. DCR
       // confidential clients authenticate separately and may reuse the refresh token.
       if (!client.client_secret) {
+        if (record.spent.length >= MAX_SPENT_REFRESH) {
+          this.remove(record);
+          throw new InvalidGrantError('Refresh rotation limit reached; reauthorize');
+        }
         record.spent.push(key);
         link = token();
         record.refresh = hash(link);

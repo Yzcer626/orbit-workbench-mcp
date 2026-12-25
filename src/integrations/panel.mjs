@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { createHmac } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
@@ -8,10 +7,6 @@ import { atomic, ensure, hash, load } from '../common.mjs';
 
 const source = path.join(base, 'plugins', 'antigravity');
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
-
-// Scope a private App handle first to a project and then to its live service.
-// Only the destination-specific seed is needed to authorize the selected workspace.
-export const scopeView = (handle, scope) => createHmac('sha256', handle).update(scope).digest('base64url');
 
 // This only builds Orbit's local plugin directory. Installation, hook activation
 // and per-project permissions belong to the host and the local console.

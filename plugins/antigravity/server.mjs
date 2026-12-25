@@ -1,23 +1,34 @@
 import { inlineStyles } from '../../src/integrations/styles.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { channel } from './channel.js';
 import { base, home } from '../../src/startup/config.mjs';
-import { scopeView } from '../../src/integrations/panel.mjs';
+import { panelContext } from '../../src/integrations/panel-context.mjs';
 import { preferredLocale } from '../../src/startup/preferences.mjs';
 import { translator } from '../../shared/i18n/index.js';
 import { load, ensure, token } from '../../src/common.mjs';
 
-const api = new McpServer({ name: 'orbit-panel', version: '2.4.0' });
+const api = new McpServer({ name: 'orbit-panel', version: '2.5.0' });
+// The trusted App host gets this process-local marker with the UI resource.
+// A bare tools/call exchange cannot open the bridge. Never embed a service key.
+const appInstance = token();
 const resourceUri = 'ui://orbit/workbench.html',
   mimeType = 'text/html;profile=mcp-app';
 const read = (file) => fs.readFileSync(path.join(base, file), 'utf8');
+const namedRelativeImport =
+  /^import\s*\{\s*[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*\s*,?\s*\}\s*from\s*(['"])\.{1,2}\/[^'"]+\1;?\r?$/gm;
+export function stripInlineImports(source, file = 'script') {
+  const stripped = source.replace(namedRelativeImport, '');
+  ensure(!/^\s*import(?:\s|['"{*])/m.test(stripped), `Unsupported inline import in ${file}`);
+  return stripped;
+}
 // These local UI modules share named bindings (including the live translator).
 // Use the App transport instead of the browser entry; no external URLs or eval.
-function documentHtml() {
+export function documentHtml() {
   const script = [
     'shared/i18n/en.js',
     'shared/i18n/zh-CN.js',
@@ -36,7 +47,7 @@ function documentHtml() {
     'plugins/antigravity/panel.js',
     'ui/app.js',
   ]
-    .map((file) => read(file).replace(/^import \{[\w,\s]+\} from '\.{1,2}\/[^']+';$/gm, ''))
+    .map((file) => stripInlineImports(read(file), file))
     .join('\n')
     .replace(/<\/script/gi, '<\\/script');
   const logo = Buffer.from(read('ui/assets/orbit.svg')).toString('base64');
@@ -49,7 +60,8 @@ function documentHtml() {
     .replace(
       '<script type="module" src="/app.js"></script>',
       () =>
-        `<style>${inlineStyles()}#gate{padding:14px}#gate .pair-code{font-size:2rem;letter-spacing:.1em;font-variant-numeric:tabular-nums}</style><script type="module">${script}</script>`,
+        `<style>${inlineStyles()}#gate{padding:14px}</style><script type="module">const orbitAppInstance = ${JSON.stringify(appInstance)};
+${script}</script>`,
     );
 }
 api.registerResource('orbit-workbench', resourceUri, { mimeType }, async (uri) => ({
@@ -71,6 +83,37 @@ function selected({ projectId, native } = load(selector, {})) {
     native: typeof native === 'string' && /^[a-f0-9]{8}$/i.test(native) ? native : undefined,
   };
 }
+function services() {
+  const live = [];
+  for (const file of fs.readdirSync(home)) {
+    const port = /^panel-(\d{4,5})\.json$/.exec(file)?.[1];
+    if (!port) continue;
+    try {
+      const item = load(path.join(home, file));
+      if (
+        item.port !== Number(port) ||
+        item.port < 1024 ||
+        item.port > 65535 ||
+        !/^[a-f0-9]{24}$/.test(item.projectId) ||
+        !/^[\w-]{43}$/.test(item.key) ||
+        !item.service ||
+        !Number.isInteger(item.pid) ||
+        item.pid <= 0
+      )
+        continue;
+      process.kill(item.pid, 0);
+      live.push(item);
+    } catch {
+      // The service may have stopped or left a stale descriptor after a crash.
+    }
+  }
+  return live;
+}
+function currentBridge(target) {
+  const current = load(path.join(home, 'panel-' + target.port + '.json'), {});
+  ensure(current.service === target.service, 'Service changed');
+  return current;
+}
 async function request(target, route, headers = {}, body) {
   const response = await fetch(`http://127.0.0.1:${target.port}/${route}`, {
     headers: { 'x-orbit-panel': target.key, 'content-type': 'application/json', ...headers },
@@ -80,14 +123,19 @@ async function request(target, route, headers = {}, body) {
     redirect: 'error',
   });
   if ([401, 403].includes(response.status)) throw Error('Disconnected');
-  if (response.status === 404 && route.startsWith('api/workspaces/'))
-    return { error: 'Restart the Orbit service to select a folder.' };
   const value = await response.json();
-  if (response.ok && route === 'api/workspaces/open') {
-    ensure(
-      value.projectId === body.projectId && selected().projectId === value.projectId,
-      'Project changed',
-    );
+  if (target.service) {
+    const current = currentBridge(target);
+    if (
+      response.ok &&
+      (route === 'api/workspaces/open' || route === 'api/workspaces/follow') &&
+      !value.choice
+    ) {
+      ensure(
+        current.projectId === value.projectId && value.projectId === body.projectId,
+        'Project changed',
+      );
+    } else ensure(current.key === target.key, 'Project changed');
   } else {
     const current = selected();
     ensure(current.projectId === target.projectId && current.key === target.key, 'Project changed');
@@ -109,67 +157,101 @@ async function status() {
     );
   } catch {
     const locale = preferredLocale(home);
-    return result('Orbit · ' + translator(locale)('panelOffline'), { offline: true, locale });
+    return result('Orbit · ' + translator(locale)('panelTool'), { offline: true, locale });
   }
 }
 
-// Neither tool visibility nor an MCP caller's claimed identity authorizes a
-// console. Derive a distinct view handle per service key. Neither credential
-// travels through tools/call. Limit dispatch to calls used by the local UI.
+// Only the App document can initialize a view. The host and processes with
+// access to its UI resources are trusted local components, not remote clients.
 const views = new Map();
 function consoleRoute(route, write) {
   if (typeof route !== 'string') return false;
   if (route === 'workspaces') return true;
   if (!write) return /^(state|checkpoints|diagnostics|(images|jobs|notes)\/[\w-]+)$/.test(route);
   return (
-    /^(permissions|preferences|launch|startup|startup\/default|stop|panel)$/.test(route) ||
+    /^(permissions|preferences|launch|startup|startup\/default|stop)$/.test(route) ||
     /^(auth\/(pair|local|oauth|reset)|conversations\/[a-z]+|checkpoints\/[\w-]+)$/.test(route) ||
     /^(jobs\/[\w-]+\/stop|reviews\/[\w-]+\/(approve|deny))$/.test(route)
   );
 }
-const viewHeaders = (view, target) => ({
-  'x-orbit-view': scopeView(scopeView(view, target.projectId), target.key),
+const viewHeaders = (session, target) => ({
+  'x-orbit-view': session.handle,
+  'x-orbit-project': target.projectId,
 });
-// The service owns the folder list. Never accept a path or a destination URL
-// from the iframe, and scope the new panel grant to this same authenticated tab.
-async function panelWorkspaces(view, target, headers, data) {
+async function openView(session, follow) {
+  // Re-evaluate the host only when the panel is opened, never on state polls,
+  // model tool calls, hook events or a manual folder switch.
+  const available = services();
+  if (!available.length) return { issue: 'panelOffline', locale: preferredLocale(home) };
+  const context = follow ? await panelContext(api.server) : {};
+  const preferred = load(path.join(home, 'antigravity.json'), {}).service;
+  const preferredService = follow ? preferred : (session.target?.service ?? preferred);
+  let target =
+    available.find((item) => item.projectId === context.projectId) ??
+    available.find((item) => item.service === preferredService) ??
+    (available.length === 1 ? available[0] : undefined);
+  if (!target)
+    return {
+      issue: 'panelManyServices',
+      locale: preferredLocale(home),
+    };
+  let choice, error, switched;
+  if (context.root && target.projectId !== context.projectId) {
+    const reply = await request(target, 'api/workspaces/follow', viewHeaders(session, target), {
+      root: context.root,
+      projectId: context.projectId,
+    });
+    choice = reply.data?.choice;
+    error = reply.error;
+    if (!error && !choice) {
+      target = currentBridge(target);
+      ensure(target.projectId === context.projectId, 'Project changed');
+      switched = true;
+    }
+  }
+  if (session.target?.key !== target.key) {
+    session.binding = token();
+    session.native = undefined;
+  }
+  session.target = target;
+  if (follow) session.native = context.projectId === target.projectId ? context.native : undefined;
+  return {
+    link: { projectId: target.projectId, binding: session.binding },
+    locale: preferredLocale(home),
+    choice,
+    error,
+    switched,
+    issue: context.issue,
+  };
+}
+async function panelWorkspaces(target, headers, data) {
   if (data === undefined) return request(target, 'api/workspaces', headers);
   if (data?.pick === true)
     return request(target, 'api/workspaces/pick', headers, { pending: data.pending });
   const { selection, projectId, expectedMode, source } = data;
   ensure(source === target.projectId, 'Project changed');
   ensure(/^[a-f0-9]{24}$/.test(projectId) && !('root' in data), 'Invalid workspace');
-  return request(target, 'api/workspaces/open', headers, {
-    selection,
-    projectId,
-    expectedMode,
-    source,
-    seed: scopeView(view, projectId),
-  });
+  return request(target, 'api/workspaces/open', headers, { selection, projectId, expectedMode, source });
 }
-async function dispatch(view, { projectId, binding, path: route, data, locale }) {
-  const target = selected();
-  const headers = viewHeaders(view, target);
+async function dispatch(session, { app, follow, projectId, binding, path: route, data, locale }) {
   if (!route) {
-    const { data: link } = await request(target, 'panel/link', headers);
-    ensure(link.projectId === target.projectId, 'Project changed');
-    return {
-      link,
-      summary: link.summary && !link.binding ? await summary(target) : undefined,
-      locale: preferredLocale(home),
-    };
+    if (app !== appInstance) return { locked: true, issue: 'panelReload' };
+    return openView(session, follow === true);
   }
+  const target = session.target;
   ensure(
-    projectId === target.projectId && binding && consoleRoute(route, data !== undefined),
+    target &&
+      projectId === target.projectId &&
+      binding === session.binding &&
+      consoleRoute(route, data !== undefined),
     'Invalid request',
   );
-  headers['x-orbit-binding'] = binding;
-  headers['x-orbit-locale'] = locale;
-  if (route === 'workspaces') return panelWorkspaces(view, target, headers, data);
+  const headers = { ...viewHeaders(session, target), 'x-orbit-locale': locale };
+  if (route === 'workspaces') return panelWorkspaces(target, headers, data);
   const reply = await request(target, 'api/' + route, headers, data);
   if (route === 'state' && reply.data) {
     ensure(reply.data.projectId === projectId, 'Project changed');
-    reply.data.native = target.native;
+    reply.data.native = session.native;
   }
   return reply;
 }
@@ -194,7 +276,7 @@ async function exchange({ view, seq, box }) {
     for (const old of session.seen) if (old <= session.last - 16) session.seen.delete(old);
     let reply;
     try {
-      reply = await dispatch(session.handle, message);
+      reply = await dispatch(session, message);
     } catch {
       reply = { locked: true, locale: preferredLocale(home) };
     }
@@ -243,4 +325,6 @@ api.registerTool(
   },
   exchange,
 );
-await api.connect(new StdioServerTransport());
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await api.connect(new StdioServerTransport());
+}

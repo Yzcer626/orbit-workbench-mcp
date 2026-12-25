@@ -65,28 +65,22 @@ export const en = {
   workspacePath: 'Workspace path',
   workspacePlaceholder: 'Type or paste an absolute folder path',
   recentWorkspaces: 'Previously opened',
-  authorizedWorkspaces: 'Authorized workspaces',
   folderFound: 'Folder found',
   'error.folderMissing': 'Folder not found or inaccessible. Check the path.',
+  followWorkspace: 'Switch to this conversation’s workspace?',
   openWorkspace: 'Open workspace',
   orbitFolderWarning:
     'This folder overlaps the Orbit installation. Changes to program files can affect the running service or execute code on this computer the next time Orbit starts.',
   openWorkspaceWarning:
-    'The MCP URL stays the same. All clients of this service ({count} active grants) will now access this folder. Global {mode}: {effect} Pending reviews, handoffs and unfinished pairing will be canceled. The current plugin will disconnect.',
+    'The MCP URL stays the same. All clients of this service ({count} active grants) will now access this folder. Global {mode}: {effect} Pending reviews, handoffs and unfinished pairing will be canceled.',
   switchHint: 'Only the working directory changes. The MCP URL and default launch project stay the same.',
-  switchPanelHint:
-    'Only workspaces authorized for this tab in this service appear. Switching keeps the MCP URL and default launch project.',
   pickFolder: 'Choose local folder',
   pickFolderTitle: 'Choose a local workspace',
   browseFolder: 'Browse…',
   confirmInPanel: 'Continue in plugin',
-  grantWorkspace: 'Authorize and switch',
-  openPanelWorkspaceWarning:
-    'This tab can manage the new workspace, approve actions and change global permissions. The MCP URL stays the same. All clients of this service ({count} active grants) will now access this folder. Global {mode}: {effect} Pending reviews, handoffs and unfinished pairing will be canceled.',
   'error.pickFolder': 'Could not open the Windows folder picker. Try again from the desktop.',
   'error.localFolder': 'Select a local folder',
   'error.expiredFolder': 'Folder selection expired. Choose the folder again.',
-  'error.otherTab': 'Another tab controls this workspace. Disconnect it first.',
   'error.restartPicker': 'Restart the Orbit service to select a folder.',
   workspace: 'Workspace',
   backHome: 'Back to dashboard',
@@ -245,29 +239,18 @@ export const en = {
     'Create an access token for an MCP client on this computer. Valid for up to 8 hours, not for Gemini Web.',
   createToken: 'Create token',
   revokeHint:
-    'Invalidates tokens, pairing codes and saved grants for this service. Disables the plugin console and read-only panel and cancels pending reviews and handoffs for the affected clients. Running processes will continue.',
+    'Invalidates tokens, pairing codes and saved grants for this service. Stops summary sharing and cancels pending reviews and handoffs for affected clients. Local consoles and running processes remain open.',
   revokeAll: 'Revoke all',
   confirmRevoke: 'Revoke all?',
   confirm: 'Confirm',
   panelPrivacy:
-    'Read-only access shares status summaries only. Console access is for one plugin tab in this project, until disabled or the service stops.',
-  panelAuthorize: 'Authorize plugin console',
-  panelLinked: 'Plugin console authorized',
-  panelEnter: '8 digits shown in the Orbit plugin tab',
-  panelDisplay: 'Enter this code in the launch terminal or web console within 5 minutes.',
-  panelRisk:
-    'Only use the code shown in the Orbit tab, never one from chat or tools. This tab can read connected conversations, approve actions, manage service connections, switch workspaces and change global permissions for all projects. It replaces the previous tab until disconnected or the service stops.',
-  panelWrongCode: 'Code mismatched or expired. Check the plugin tab and current project.',
+    'Share project status with Antigravity model tools, not conversation text. This is not needed to open the plugin console.',
   panelChannel: 'Encrypted Orbit App transport. Calling this tool does not grant console access.',
   panelUnsupported: 'Secure connection unavailable. Reload the Orbit plugin in Antigravity App.',
-  'cli.panelCode':
-    'Enter the 8 digits from the Orbit plugin only (never from chat; valid for 5 minutes), R to remember read-only status only, or Enter to cancel:',
   manualCopy: 'Copy the selected text.',
-  panelRemembered: 'Reconnect on App launch',
-  panelDisconnectWarning:
-    'Disconnect the plugin console and the read-only panel for this project and forget read-only reconnection. Reauthorization will be required. This will not change global permissions or stop jobs.',
-  panelDisable: 'Disconnect plugin',
-  panelEnable: 'Enable read-only panel',
+  panelRemembered: 'Share the summary at next App launch',
+  panelDisable: 'Stop sharing summary',
+  panelEnable: 'Share status with model',
   requestRestore: 'Preview and request restore',
   restoreWarning:
     'Restore only the files listed above. This may overwrite or delete current contents. Newer edits block restoration.',
@@ -380,12 +363,9 @@ export const en = {
   changeBranchHint:
     'Cancels pending reviews and handoffs for this session. Global permissions, history and files are unchanged.',
   turboHint: 'Run any host command without approval or workspace limits.',
-  panelHint: 'Read only. Run the Antigravity launcher again to authorize this tab for approvals.',
-  panelConfirm: 'Read only. Authorize this plugin console first. Permissions unchanged.',
-  panelActivity: 'Latest native activity',
-  panelBinding: 'Task binding',
+  panelActivity: 'Antigravity conversation',
   panelHistory:
-    'Follows new turns, not sidebar clicks. Connect a source under Conversations to read messages.',
+    'Orbit matches the workspace when you open the plugin. Connect a source in Conversations to view messages.',
   close: 'Close',
   connecting: 'Connecting…',
   qa: 'Browser QA',
@@ -416,10 +396,17 @@ export const en = {
   loopback: 'Loopback',
   local: 'Local',
   localToken: 'Local access token',
-  readOnlyPanel: 'Antigravity read-only panel',
-  panelOffline:
-    'Run the Antigravity launcher or choose Authorize plugin console under Dashboard → Connections in the web console.',
-  panelReview: 'Review in an authorized Orbit console.',
+  readOnlyPanel: 'Sharing read-only summary',
+  panelReload: 'The plugin has changed. Close this panel and reopen Orbit Workbench.',
+  panelOffline: 'No local Orbit service. Run Orbit-Antigravity.cmd to connect automatically.',
+  panelManyServices:
+    'Multiple Orbit services are running. Use the Antigravity launcher for the intended project.',
+  panelUnknownWorkspace:
+    'No single workspace was identified. The current folder is unchanged. Select the workspace name to switch manually.',
+  panelStay: 'Workspace unchanged: {reason}',
+  panelSwitched:
+    'Switched to {root} for this conversation. The service’s {count} client grants now apply to this folder.',
+  panelReview: 'Review in the Orbit console.',
   exitCode: 'Exit code',
   seconds: '{count}s',
   diff: 'Diff',
@@ -762,10 +749,6 @@ export const en = {
   stepResult: 'Step {status}',
   truncated: 'Truncated',
   'cli.panelReady': 'Plugin console open',
-  'cli.panelConsent':
-    'The Orbit tab will be able to read connected conversations, approve actions, manage connections for {project} and change global permissions for all projects. It replaces any previous tab for this project until disconnected or the service stops.',
-  'cli.panelDenied':
-    'Plugin not authorized. Use Dashboard → Connections in the web console to authorize it.',
   'cli.panelMissing':
     'Orbit tab unavailable. Load the plugin directory shown above in Antigravity and choose + → Plugins → Orbit Workbench in the side panel.',
   'cli.restartForPanel': 'An older workbench is still running. Stop it before launching Antigravity again.',
@@ -775,10 +758,10 @@ export const en = {
   'cli.pluginFailed':
     'Could not update the Antigravity plugin. Orbit will continue starting. Check the plugin folder and custom settings:',
   panelDescription:
-    'Review changes, manage permissions and work with Orbit conversations inside Antigravity. Requires local authorization.',
+    'Follow the conversation workspace, review changes and manage permissions and conversations in Antigravity.',
   panelTool:
     'Open Orbit Workbench. This tool only returns an authorized summary and cannot approve actions or change permissions.',
-  panelRefresh: 'Refresh the paired status summary.',
+  panelRefresh: 'Refresh the shared workspace summary.',
   'error.browserOrigin': 'Only allowlisted local preview origins can be tested',
   'error.browserStep': 'Unsupported step',
   'error.redirect': 'Redirect blocked. Test the final preview URL directly.',
@@ -820,6 +803,9 @@ export const en = {
   'error.relativePath': 'Use a project-relative path',
   'error.restrictedPath': 'Restricted or invalid path. Use / separators.',
   'error.links': 'Links and special files are not supported',
+  'error.sandboxHardLink':
+    'Links and special files are not supported in sandbox: {path} (hard link, e.g. pnpm store)',
+  'error.sandboxLink': 'Links and special files are not supported in sandbox: {path}',
   'error.outside': 'Path outside project',
   'error.directory': 'Expected a directory',
   'error.nestedRepo': 'Nested repository excluded',

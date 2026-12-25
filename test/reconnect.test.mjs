@@ -433,3 +433,44 @@ test('upgrading an old read-only grant requires reauthorization instead of widen
   assert.equal((await restarted.admin()).connection.state, 'changed');
   await unauthorized(next, local.value);
 });
+
+test('DCR rejects client_secret_basic and enforces per-grant access and spent refresh caps', async (t) => {
+  const { cfg } = await fixture(t, remote);
+  const svc = await run(t, cfg, true);
+  await svc.admin('auth/oauth', { oauthEnabled: true });
+  const bad = await fetch(origin(cfg) + '/register', {
+    method: 'POST',
+    headers: { connection: 'close', 'content-type': 'application/json' },
+    body: JSON.stringify({
+      redirect_uris: ['https://oauth-redirect.googleusercontent.com/a/orbit-basic'],
+      token_endpoint_auth_method: 'client_secret_basic',
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+    }),
+  });
+  assert.equal(bad.status, 400);
+
+  // Confidential grant: rolling access token window capped at 16.
+  const conf = await pair(cfg, svc.admin, true);
+  let latest = conf.access_token;
+  for (let i = 0; i < 18; i++) {
+    const res = await conf.refresh(conf.refresh_token);
+    assert.equal(res.status, 200);
+    latest = (await res.json()).access_token;
+  }
+  const [confRecord] = [...svc.auth.families].filter((g) => g.clientId === conf.client_id);
+  assert.equal(confRecord.access.length, 16);
+  await unauthorized(cfg, conf.access_token);
+  await call(cfg, latest);
+
+  // Public grant: hitting 2000 spent refresh tokens revokes the grant.
+  const pub = await pair(cfg, svc.admin, false);
+  const [pubRecord] = [...svc.auth.families].filter((g) => g.clientId === pub.client_id);
+  pubRecord.spent = Array.from({ length: 2000 }, (_, i) => hash(`old-${i}`));
+  const blocked = await pub.refresh(pub.refresh_token);
+  assert.equal(blocked.status, 400);
+  assert.equal(
+    [...svc.auth.families].some((g) => g.clientId === pub.client_id),
+    false,
+  );
+});

@@ -1,6 +1,7 @@
 # Windows PowerShell 5.1. Operate on the App's chrome only, never on page content.
 param(
     [switch] $AppOnly,
+    [switch] $PanelContext,
     [switch] $OrbitPanel,
     [switch] $ReuseTab,
     [string] $ProjectName,
@@ -120,6 +121,21 @@ function Get-Toolbar {
     if ($doc.Current.ControlType -ne [Windows.Automation.ControlType]::Document) { return }
     $origin = [uri]$doc.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
     if ($origin.Host -eq '127.0.0.1' -and (Find-UI $bar $children Button 'Toggle Sidebar')) { return $bar }
+}
+# Read only the signed App's outer route. A history click need not emit a
+# lifecycle hook. Never start, focus or navigate a window to find a thread.
+if ($PanelContext) {
+    try {
+        $hwnd = Get-Window
+        if (!$hwnd) { Finish 'missing' }
+        $bar = Get-Toolbar
+        if (!$bar) { Finish 'unsupported' }
+        $doc = $walker.GetParent($walker.GetParent($bar))
+        $url = [uri]$doc.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
+        if ($url.AbsolutePath -match '^/c/([0-9a-fA-F-]{36})/?$') { Finish $Matches[1] }
+        if ($url.AbsolutePath -eq '/' -or $url.AbsolutePath.StartsWith('/view/')) { Finish 'global' }
+    } catch {}
+    Finish 'unsupported'
 }
 function Invoke-Button($button) {
     if (!$button -or $button.Count -gt 1) { Finish 'unsupported' }

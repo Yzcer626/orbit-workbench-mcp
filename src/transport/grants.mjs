@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { load, save, ensure } from '../common.mjs';
+import { load, save, ensure, removeIfExists } from '../common.mjs';
 import { profileId } from '../startup/config.mjs';
 
 export const officialRedirect = (raw) =>
@@ -22,8 +22,8 @@ const grant = z.strictObject({
   clientId: z.union([z.uuid(), z.literal('local')]),
   expiresAt: time,
   refresh: digest.nullable(),
-  spent: z.array(digest),
-  access: z.array(z.tuple([digest, time])),
+  spent: z.array(digest).max(2000),
+  access: z.array(z.tuple([digest, time])).max(16),
 });
 const snapshot = z.strictObject({
   version: z.literal(1),
@@ -41,7 +41,7 @@ export class GrantCache {
     this.remote = !!cfg.publicOrigin;
   }
   clear() {
-    if (fs.existsSync(this.file)) fs.unlinkSync(this.file);
+    removeIfExists(this.file);
   }
   read() {
     if (!fs.existsSync(this.file)) return null;

@@ -22,8 +22,8 @@ Clients call `job_start`; use Jobs to inspect logs and stop tasks. Requests expi
 
 ## Switch workspaces
 
-**Stop running jobs first.** Click the workspace name at the top. In the web console, select a previous directory or enter an absolute path. In the Windows plugin, select an authorized folder or use **Choose local folder**, verify the resolved path and permissions, then select **Authorize and switch**.
+**Stop running jobs first.** Click the workspace name at the top. In the web console, select a previous directory or enter an absolute path. In the Windows plugin, select a previous folder or use **Choose local folder**, verify the resolved path and permissions, then select **Open workspace**.
 
-**The MCP URL and grants stay the same. Every connected client now has access to the new folder.** Switching cancels pending reviews, handoffs and unfinished pairing. Notes and checkpoints stay separate for each folder. Switching from the web console disconnects the previous workspace’s plugin console without changing the Antigravity project or default startup project.
+**The MCP URL and grants stay the same. Every connected client now has access to the new folder.** Switching cancels pending reviews, handoffs and unfinished pairing. Notes and checkpoints stay separate for each folder. Plugin tabs reconnect and cannot submit stale actions to the new folder. [Opening the plugin in a conversation](antigravity.en.md) also matches the workspace automatically without changing the default startup project.
 
 ![Orbit Changes showing the counter diff, the proposed test command, and the Approve once and Deny buttons](assets/approval-en.png)

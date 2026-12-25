@@ -239,8 +239,8 @@ export async function git(ws, args, allowFailure = false) {
   let invocation = { executable: 'git', args: argv };
   if (mode === 'sandbox') {
     const isolation = new TerminalSandbox(ws.cfg);
-    ensure(isolation.probe(), 'Terminal sandbox is unavailable');
-    invocation = isolation.wrap({ executable: '/usr/bin/git', args: argv });
+    ensure(await isolation.probeAsync(), 'Terminal sandbox is unavailable');
+    invocation = await isolation.wrapAsync({ executable: '/usr/bin/git', args: argv });
   }
   policy.evaluate({ expectedMode: mode });
   try {

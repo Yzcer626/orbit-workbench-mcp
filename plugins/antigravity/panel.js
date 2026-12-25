@@ -2,15 +2,12 @@
 // project or inject a console response through tool-result notifications.
 const gate = document.getElementById('gate');
 const shell = document.querySelector('.console');
-const main = el('div'),
-  root = el('div');
-gate.replaceChildren(main, root);
 let nextId = 0,
   hostLocale = t.locale,
-  lastData,
-  previous,
-  closeSummaryMenu;
-let grant, transmit, refreshConsole, clearConsole, syncing, initialized;
+  lastIssue;
+let panelLink, transmit, refreshConsole, clearConsole, syncing, initialized;
+let follow = true,
+  queued = false;
 const pendingCalls = new Map();
 const post = (method, params, id) => parent.postMessage({ jsonrpc: '2.0', method, params, id }, '*');
 function call(name, args, timeout = 7000) {
@@ -41,20 +38,23 @@ async function connectView() {
     const reply = await call(
       'orbit_panel_channel',
       { view, seq, box },
-      message.path && message.path !== 'state' ? 60000 : 7000,
+      message.path === 'state' ? 7000 : 60000,
     );
     return cipher.open(`response:${seq}`, reply.box);
   };
 }
-function disconnect() {
-  if (grant) {
-    grant = undefined;
+function disconnect(issue = 'panelOffline') {
+  if (panelLink) {
+    panelLink = undefined;
     clearConsole();
   }
   shell.hidden = true;
   gate.hidden = false;
-  previous = undefined;
-  paint({ offline: true });
+  if (lastIssue === issue) return;
+  lastIssue = issue;
+  gate.replaceChildren(
+    stack(flex(el('h2', '', 'Orbit · Antigravity'), tool('refresh', t('refresh'), reopen)), hint(t(issue))),
+  );
 }
 const platform = {
   embedded: true,
@@ -70,7 +70,7 @@ const platform = {
   },
   async switchWorkspace(input) {
     await this.api('workspaces', input, t.locale);
-    disconnect();
+    disconnect('connecting');
     await sync();
   },
   start(refresh, reset) {
@@ -80,143 +80,97 @@ const platform = {
       'ui/initialize',
       {
         protocolVersion: '2026-01-26',
-        appInfo: { name: 'Orbit', version: '2.4.0' },
+        appInfo: { name: 'Orbit', version: '2.5.0' },
         appCapabilities: {},
       },
       ++nextId,
     );
   },
   async api(path, data, locale) {
-    const current = grant;
+    const current = panelLink;
     if (!current) throw Error(t('panelOffline'));
     let reply;
     try {
       reply = await transmit({ ...current, path, data, locale });
     } catch {
-      if (grant === current) disconnect();
+      if (panelLink === current) {
+        transmit = undefined;
+        disconnect();
+      }
       throw Error(t('offline'));
     }
-    if (grant !== current) throw Error(t('panelOffline'));
+    if (panelLink !== current) throw Error(t('panelOffline'));
     if (reply.locked) {
-      disconnect();
-      throw Error(t('panelOffline'));
+      disconnect('connecting');
+      throw Error(t('error.rootChanged'));
     }
     if (reply.error) throw Error(reply.error);
     return reply.data;
   },
 };
+function reopen() {
+  if (document.hidden || modal.open) return;
+  follow = true;
+  sync();
+}
 async function sync() {
-  if (!initialized || syncing || document.hidden) return;
+  if (!initialized || document.hidden) return;
+  if (syncing) {
+    if (follow || !panelLink) queued = true;
+    return;
+  }
   syncing = true;
   try {
-    if (!crypto.subtle) {
-      const status = await call('orbit_panel_status', {});
-      paint({ ...status, unsupported: true });
-      return;
-    }
-    if (!grant) {
+    if (!crypto.subtle) return disconnect('panelUnsupported');
+    let opened;
+    if (!panelLink || follow) {
+      const check = follow;
+      follow = false;
       transmit ??= await connectView();
-      const { link, summary, locale } = await transmit({});
+      opened = await transmit({ app: orbitAppInstance, follow: check });
+      const { link, locale, issue } = opened;
       if (!link?.binding) {
-        paint({ offline: !summary, ...summary, locale, code: link?.code });
-        return;
+        setLocale(locale || hostLocale);
+        follow = check && issue === 'panelOffline';
+        return disconnect(issue);
       }
-      grant = { projectId: link.projectId, binding: link.binding };
-      closeSummaryMenu?.(false);
-      main.replaceChildren();
-      root.replaceChildren();
-      setLocale(locale || hostLocale);
-      lastData = undefined;
+      if (link.binding !== panelLink?.binding) {
+        if (panelLink) disconnect('connecting');
+        panelLink = link;
+        setLocale(locale || hostLocale);
+      }
     }
     await refreshConsole();
-    if (grant) {
-      gate.hidden = true;
-      shell.hidden = false;
-    }
+    if (!panelLink || !ctx.data) return;
+    gate.hidden = true;
+    lastIssue = undefined;
+    shell.hidden = false;
+    if (opened?.choice) {
+      follow = false;
+      await workspacePicker(ctx, opened.choice);
+    } else if (opened?.error) toast(t('panelStay', { reason: t.message(opened.error) }));
+    else if (opened?.issue) toast(t(opened.issue));
+    else if (opened?.switched)
+      toast(t('panelSwitched', { root: ctx.data.root, count: ctx.data.connection.authorized }));
   } catch {
     transmit = undefined;
     disconnect();
   } finally {
     syncing = false;
+    if (queued) {
+      queued = false;
+      void sync();
+    }
   }
-}
-function paint(data) {
-  if (!data || grant) return;
-  lastData = data;
-  const locale = data.locale || hostLocale;
-  const signature = JSON.stringify([locale, data]);
-  if (signature === previous) return;
-  previous = signature;
-  setLocale(locale);
-  closeSummaryMenu?.(false);
-  root.replaceChildren();
-  const pairing =
-    data.code &&
-    stack(el('strong', '', t('panelDisplay')), el('h1', 'pair-code', data.code), hint(t('panelRisk')));
-  if (data.offline) {
-    main.replaceChildren(
-      stack(
-        flex(el('h2', '', 'Orbit · Antigravity'), tool('refresh', t('refresh'), sync)),
-        pairing || hint(t(data.unsupported ? 'panelUnsupported' : 'panelOffline')),
-      ),
-    );
-    return;
-  }
-  const prompt = hint(t(data.unsupported ? 'panelUnsupported' : 'panelHint'));
-  const pending = data.reviews.filter((r) => r.status === 'pending').length;
-  const show = (key) => (prompt.textContent = `${modes[key]} · ${t('panelConfirm')}`);
-  const rows = (title, items) =>
-    group(
-      title,
-      items.length
-        ? items.map((item) =>
-            row(
-              item.name || t.value('kind', item.kind) || item.id?.slice(0, 8),
-              [
-                item.id?.slice(0, 8),
-                item.at && new Date(item.at).toLocaleString(t.locale),
-                t.value('status', item.verification),
-                item.code,
-              ]
-                .filter((x) => x != null)
-                .join(' · '),
-              item.status && pill(t.value('status', item.status), item.status),
-            ),
-          )
-        : empty('—'),
-      true,
-    );
-  main.replaceChildren(
-    stack(
-      flex(el('h2', '', `Orbit / ${data.project}`), tool('refresh', t('refresh'), sync)),
-      hint(`${data.projectId} · ${data.remote ? 'OAuth' : t('local')} · ${modes[data.permissions.mode]}`),
-      pairing || prompt,
-      group(
-        t('chat'),
-        [
-          hint(`${t('panelActivity')} · ${data.native || '—'}`),
-          hint(`${t('panelBinding')} · ${data.selected?.id || '—'}`),
-          hint(t('panelHistory')),
-        ],
-        true,
-      ),
-      rows(`${t('reviews')} · ${pending}`, data.reviews),
-      rows(t('jobs'), data.jobs),
-      rows(
-        t('qa'),
-        data.reviews.filter((r) => r.kind === 'browser'),
-      ),
-      rows(t('notes'), data.artifacts),
-      rows(t('history'), data.checkpoints),
-    ),
-  );
-  closeSummaryMenu = permissionMenu(root, data.permissions, show);
 }
 function theme(context) {
   if (context?.theme) document.documentElement.dataset.theme = context.theme;
   if (context?.locale) {
     hostLocale = context.locale.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
-    if (lastData) paint(lastData);
+    if (!panelLink) {
+      setLocale(hostLocale);
+      lastIssue = undefined;
+    }
   }
   for (const [key, value] of Object.entries(context?.styles?.variables || {}))
     if (key.startsWith('--') && typeof value === 'string')
@@ -232,11 +186,12 @@ window.addEventListener('message', (event) => {
     sync();
     let last = Date.now();
     setInterval(() => {
-      if (Date.now() - last < (grant ? 2300 : 950)) return;
+      if (Date.now() - last < (panelLink ? 2300 : 950)) return;
       last = Date.now();
       sync();
     }, 500);
-    document.addEventListener('visibilitychange', sync);
+    document.addEventListener('visibilitychange', reopen);
+    window.addEventListener('focus', reopen);
   }
   if (!method && pendingCalls.has(id)) {
     pendingCalls.get(id)(event.data);

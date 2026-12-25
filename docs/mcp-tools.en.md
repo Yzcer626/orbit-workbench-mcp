@@ -31,7 +31,7 @@ Stdio needs a local approval console but no HTTP MCP listener. Run `node src/cli
 
 - One line, up to 8,000 characters. `timeoutSec` defaults to 180 (1–14,400). No environment, working directory, mode or approval overrides. Four concurrent jobs, 40 recent jobs, about 32,000 trailing log characters.
 - `review`: use the returned `pending` ID with `review_status`. Only approval starts the job. `sandbox`: automatic in an isolated Linux `/workspace`, no external writes, network, pushes, external worktrees or host previews. No fallback. `turbo`: all authorized clients can immediately run unrestricted host commands across projects. `done` means started; inspect `job_logs`.
-- Only a local or authorized plugin console can change `ORBIT_HOME/permissions.json`. Legacy `commands` and `workflows` are ignored. Send the actual command, not a preset or `name`.
+- Only a local web or plugin console can change `ORBIT_HOME/permissions.json`. Legacy `commands` and `workflows` are ignored. Send the actual command, not a preset or `name`.
 
 Launchers use `profiles/`; `init` defaults to `config.json`. Example:
 

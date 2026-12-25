@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { ensure, load, save, uid } from '../common.mjs';
+import { ensure, hash, load, save, uid } from '../common.mjs';
 import { projectState } from '../startup/config.mjs';
 import { sourcePath, nativeId, coversTranscript, transcriptKey } from './transcripts.mjs';
 
@@ -84,22 +84,29 @@ export async function hookInput(cfg, host) {
   acknowledge(event);
 }
 
-// Plugin hooks also run in unrelated projects. Never create a profile, launch a
-// service, or send a path to the panel. Unknown projects have no panel access.
+// Record a fallback for a just-created conversation that the App hasn't
+// indexed yet. A hook never switches a service or authorizes a log source.
 export async function pluginHook(storage) {
   let event;
   try {
     event = await readEvent();
     if (!activity(event)) return;
     const selector = path.join(storage, 'panel.json');
+    const hint = path.join(storage, 'panel-activity.json');
+    const start = eventName(event) !== 'Stop';
     if (event.workspacePaths?.length !== 1) {
-      if (eventName(event) !== 'Stop') save(selector, {});
+      if (start) {
+        save(hint, {});
+        save(selector, {});
+      }
       return;
     }
+    if (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(event.workspacePaths[0])) return;
     const root = workspace(event);
     const state = projectState(storage, root);
     const projectId = path.basename(state);
-    if (eventName(event) !== 'Stop') {
+    if (start) {
+      save(hint, { id: hash(event.conversationId.toLowerCase()), root, at: Date.now() });
       const paired = fs.existsSync(path.join(state, 'panel.json'));
       save(selector, paired ? { projectId, native: event.conversationId.slice(0, 8) } : {});
     }

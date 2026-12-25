@@ -97,13 +97,8 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
       return res.sendStatus(403);
     next();
   });
-  app.get('/panel/link', (req, res) => {
-    const link = spaces.panel.link(req);
-    if (!link) return res.sendStatus(401);
-    res.json(link);
-  });
   app.get('/panel/status', (req, res) => {
-    if (!spaces.panel.key || !sameSecret(req.get('x-orbit-panel'), spaces.panel.key))
+    if (!spaces.panel.summaryKey || !sameSecret(req.get('x-orbit-panel'), spaces.panel.summaryKey))
       return res.sendStatus(401);
     if (!spaces.panel.session || !spaces.panel.selected()) return res.sendStatus(403);
     const { projectId, root, remote, reviews, permissions, sessions, artifacts } = auth.w.state();
@@ -142,7 +137,7 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
     },
     express.json({ limit: '512kb', inflate: false }),
     (req, res, next) => {
-      // Recheck the selector and grant after reading the body, before dispatch.
+      // Recheck the workspace and local bridge after reading the body, before dispatch.
       if (req.panelView && !spaces.panel.authorized(req)) return res.sendStatus(401);
       const project = req.get('x-orbit-project');
       if (project && project !== auth.w.cfg.projectId)
@@ -160,13 +155,17 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
       req.panelView ? await spaces.panel.chooseFolder(req) : workspaceFolder(auth.w.cfg, req.body?.root),
     );
   });
+  app.post('/api/workspaces/follow', async (req, res) => {
+    if (!req.panelView || !startup) return res.sendStatus(403);
+    res.json(await spaces.panel.follow(req, spaces));
+  });
   app.post('/api/workspaces/open', async (req, res) => {
     if (!req.panelView || !startup) return res.sendStatus(403);
     res.json(await spaces.panel.openFolder(req, spaces));
   });
   app.get('/api/workspaces', (req, res) => {
     if (!startup) return res.sendStatus(403);
-    res.json(spaces.list(req.panelView));
+    res.json(spaces.list());
   });
   app.post('/api/workspaces', async (req, res) => {
     if (req.panelView || !startup) return res.sendStatus(403);
@@ -187,8 +186,6 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
       ...endpointState(),
       oauthEnabled: !stdio && oauthEnabled(auth.cfg),
       panel: spaces.panel.session,
-      panelControl: !!spaces.panel.control,
-      panelPairing: !!spaces.panel.until,
       panelRemembered: spaces.panel.remembered(),
       locale,
       startup: startup?.state(auth.w.cfg),
@@ -206,7 +203,7 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
       connection: auth.status(),
       evidence: auth.evidence,
       appPanel: true,
-      panelConsole: true,
+      panelConsole: 2,
     });
   });
   app.post('/api/startup', (req, res) => {
@@ -228,6 +225,7 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
       !Array.isArray(req.body) && fields.every((field) => field === 'mode'),
       'Invalid startup settings',
     );
+    if (req.body?.mode === 'antigravity') spaces.panel.activate();
     res.json(fields.length ? await startup.launch(req.body.mode) : await startup.open());
   });
   app.post('/api/preferences', (req, res) => {
@@ -240,22 +238,19 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
     setImmediate(stop);
   });
   app.post('/api/panel', (req, res) => {
-    const { session, remember, activate, offer, code, cancel } = req.body;
-    // A paired view may disconnect itself, not issue or delegate grants.
-    if (req.panelView && (session !== null || Object.keys(req.body).length !== 1))
-      return res.sendStatus(403);
-    if (offer === true) return res.json(spaces.panel.offer());
-    if (cancel === true) {
-      spaces.panel.cancel();
-      return res.json({ ok: true });
-    }
-    if (code !== undefined) return res.json(spaces.panel.approve(code));
+    // Sharing a summary with model tools is separate from opening the local UI.
+    if (req.panelView) return res.sendStatus(403);
+    const { session, remember, activate } = req.body;
+    ensure(
+      Object.keys(req.body).every((key) => ['session', 'remember', 'activate'].includes(key)),
+      'Invalid panel settings',
+    );
     if (activate === true) return res.json(spaces.panel.activate());
     if (session) ensure(auth.w.sessions.has(session), 'Select a session');
     ensure(!remember || session === 'console', 'Select the local console');
-    spaces.panel.set(session);
+    spaces.panel.setSummary(session);
     if (remember || !session) spaces.panel.remember(!!remember);
-    res.json({ enabled: !!spaces.panel.key });
+    res.json({ enabled: !!spaces.panel.summaryKey });
   });
   app.get('/api/permissions', (_req, res) => res.json(auth.w.permissions.resolve()));
   app.post('/api/permissions', (req, res) => {
@@ -274,7 +269,7 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
     if (req.params.mode === 'reset') {
       auth.reset();
       spaces.panel.remember(false);
-      spaces.panel.set(null);
+      spaces.panel.setSummary(null);
       return res.json({ ok: true });
     }
     if (req.params.mode === 'pair') return res.json(auth.makePairing());
@@ -363,7 +358,7 @@ export async function serve(
       try {
         auth?.dispose();
         try {
-          spaces?.panel.set(null);
+          spaces?.panel.close();
         } finally {
           await (auth?.w ?? w).close();
         }
@@ -406,6 +401,10 @@ export async function serve(
     if (!stdio) {
       rpcApp(rpc, auth);
       auth.restore();
+    }
+    if (startup) {
+      spaces.panel.publish();
+      if (launchApp) spaces.panel.activate();
     }
     atomic(link, url);
     return { key, auth, close, startup, funnel, appLaunch };

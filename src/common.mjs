@@ -21,6 +21,13 @@ export function errorText(error) {
   if (error.code && error.syscall) return `${error.syscall}: ${error.code}`;
   return clip(error.message || String(error), 1200);
 }
+export function removeIfExists(file) {
+  try {
+    fs.unlinkSync(file);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+}
 export function atomic(file, content, mode = 0o600) {
   const tmp = path.join(path.dirname(file), `.orbit-${uid()}.tmp`);
   const fd = fs.openSync(tmp, 'wx', mode);
@@ -33,7 +40,11 @@ export function atomic(file, content, mode = 0o600) {
     }
     fs.renameSync(tmp, file);
   } finally {
-    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    try {
+      removeIfExists(tmp);
+    } catch {
+      /* Best-effort cleanup of temp file; do not mask primary error. */
+    }
   }
 }
 export function load(file, fallback) {

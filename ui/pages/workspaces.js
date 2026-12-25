@@ -61,7 +61,7 @@ function workspacePathInput({ api, close }, active, confirmFolder) {
     flex(open, button(t('cancel'), close)),
   );
 }
-export async function workspacePicker(ctx) {
+export async function workspacePicker(ctx, suggested = undefined) {
   const { data: state, platform, confirm: confirmAction, dialog, api, error, close, refresh } = ctx;
   if (!state) return;
   const {
@@ -77,13 +77,13 @@ export async function workspacePicker(ctx) {
     const { root: path, selection, projectId: target } = choice;
     const mode = choice.expectedMode || expectedMode;
     const tips = { review: 'reviewRequired', sandbox: 'sandboxHint', turbo: 'turboHint' };
-    const warning = t(platform.embedded ? 'openPanelWorkspaceWarning' : 'openWorkspaceWarning', {
+    const warning = t('openWorkspaceWarning', {
       mode: modes[mode],
       effect: t(tips[mode]),
       count: ctx.data.connection.authorized,
     });
     confirmAction(
-      t('openWorkspace'),
+      t(suggested ? 'followWorkspace' : 'openWorkspace'),
       choice.overlapsOrbit ? stack(el('small', 'danger', t('orbitFolderWarning')), hint(warning)) : warning,
       async () => {
         await platform.switchWorkspace({
@@ -94,16 +94,17 @@ export async function workspacePicker(ctx) {
         });
         if (!platform.embedded) await refresh(true);
       },
-      { subject: path, action: t(platform.embedded ? 'grantWorkspace' : 'openWorkspace') },
+      { subject: path, action: t('openWorkspace') },
     );
   };
+  if (suggested) return confirmFolder(suggested);
   const pick = async () => {
     document.getElementById('problem')?.remove();
     const choice = await platform.pickFolder(active);
     if (choice && active()) confirmFolder(choice);
   };
   dialog(
-    explain(t('switchWorkspace'), t(platform.embedded ? 'switchPanelHint' : 'switchHint')),
+    explain(t('switchWorkspace'), t('switchHint')),
     el(
       'details',
       'workspace-current',
@@ -126,7 +127,7 @@ export async function workspacePicker(ctx) {
     if (!active() || !choices.length) return;
     items.hidden = false;
     items.append(
-      el('h3', '', t(platform.embedded ? 'authorizedWorkspaces' : 'recentWorkspaces')),
+      el('h3', '', t('recentWorkspaces')),
       ...choices.map((item) =>
         button(label(name(item.root), item.root), () => confirmFolder(item), 'workspace-choice', 'folder'),
       ),

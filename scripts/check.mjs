@@ -1,7 +1,9 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { base } from '../src/startup/config.mjs';
+import { documentHtml } from '../plugins/antigravity/server.mjs';
 import './check-docs.mjs';
 
 for (const folder of ['src', 'ui', 'shared', 'demo', 'scripts', 'test', 'plugins']) {
@@ -13,6 +15,14 @@ for (const folder of ['src', 'ui', 'shared', 'demo', 'scripts', 'test', 'plugins
     });
   }
 }
+const panelMatch = documentHtml().match(/<script type="module">([\s\S]+)<\/script>/);
+assert.ok(panelMatch, 'Missing embedded panel module script');
+assert.doesNotMatch(panelMatch[1], /^\s*import(?:\s|['"{*])/m, 'Embedded panel script contains import');
+execFileSync(process.execPath, ['--input-type=module', '--check'], {
+  input: panelMatch[1],
+  stdio: ['pipe', 'inherit', 'inherit'],
+  windowsHide: true,
+});
 // Check the browser module graph without emitting files or adding a bundler.
 execFileSync(
   process.execPath,

@@ -338,7 +338,7 @@ test('App activity selects only authorized workspace logs, once, independently o
   assert.match(h.errors[0].error, /mismatch/);
 });
 
-test('generated plugin follows only paired projects, without leaking prompts or reusing another key', async (t) => {
+test('generated plugin shares only opted-in project summaries, without leaking prompts or reusing another key', async (t) => {
   const { w, storage, cfg, file, thread, folder } = await example(t);
   const root = path.join(folder, 'second');
   fs.mkdirSync(root);
@@ -398,7 +398,11 @@ test('generated plugin follows only paired projects, without leaking prompts or 
   assert.equal(current.native, thread.nativeId.slice(0, 8));
   assert.equal(w.history.list().selected, thread.id);
   assert.doesNotMatch(JSON.stringify(current), /PRIVATE INPUT|白塔|transcript|workspacePaths/);
-  for (const name of [w.history.hintFile, path.join(storage, 'panel.json')])
+  for (const name of [
+    w.history.hintFile,
+    path.join(storage, 'panel.json'),
+    path.join(storage, 'panel-activity.json'),
+  ])
     assert.doesNotMatch(fs.readFileSync(name, 'utf8'), /PRIVATE INPUT|transcript|workspacePaths/);
   hook(root, 'Stop');
   hook(root, 'PreInvocation', { rootConversationId: uid() });
@@ -465,4 +469,212 @@ test('compact preview reports every omitted and clipped turn and shares no later
   assert.deepEqual(snapshot.range.clipped, [1]);
   assert.doesNotMatch(snapshot.body, /answer-7/);
   assert.match(snapshot.body, /answer-6/);
+});
+
+test('hydrates truncated content from sibling transcript_full.jsonl, keeps generic tags and intermediate tool-call replies', async (t) => {
+  const { folder, root, w, cfg } = await fixture(t);
+  const brain = path.join(folder, 'brain'),
+    id = uid();
+  const logsDir = path.join(brain, id, '.system_generated', 'logs');
+  const file = path.join(logsDir, 'transcript.jsonl');
+  const fullFile = path.join(logsDir, 'transcript_full.jsonl');
+  fs.mkdirSync(logsDir, { recursive: true });
+  const longReply = 'Full answer ' + '详细'.repeat(2000) + ' END_MARKER';
+  const shortReply = 'Full answer ' + '详细'.repeat(20);
+  const rows =
+    json({ conversationId: id, workspacePaths: [root] }) +
+    json({
+      step_index: 1,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      status: 'DONE',
+      content: '<SYSTEM_MESSAGE>internal note</SYSTEM_MESSAGE>',
+    }) +
+    json({
+      step_index: 2,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      status: 'DONE',
+      content: 'Explain Array<T> and <TODO> markers',
+    }) +
+    json({
+      step_index: 3,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      content: 'Checking files first...',
+      tool_calls: [{ name: 'read_file', args: { path: 'a.js' } }],
+    }) +
+    json({
+      step_index: 4,
+      source: 'MODEL',
+      type: 'GENERIC',
+      status: 'DONE',
+      content: 'tool output private',
+    }) +
+    json({
+      step_index: 5,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      content: shortReply,
+      truncated_fields: ['content'],
+    });
+  fs.writeFileSync(file, rows);
+  const h = w.history;
+  const thread = h.connect({ host: 'app', path: brain, projectId: cfg.projectId }).items[0];
+  assert.equal(thread.last, 1);
+  let detail = h.get(thread.id);
+  assert.equal(detail.turns.length, 1);
+  assert.equal(detail.turns[0].messages[0].text, 'Explain Array<T> and <TODO> markers');
+  assert.equal(detail.turns[0].messages[1].text, 'Checking files first...');
+  assert.equal(detail.turns[0].messages[1].final, false);
+  assert.equal(detail.turns[0].messages[3].text, shortReply);
+  // Once sibling transcript_full.jsonl is present, even unchanged transcript.jsonl hydrates the full body.
+  fs.writeFileSync(
+    fullFile,
+    json({ conversationId: id, workspacePaths: [root] }) +
+      json({
+        step_index: 5,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        content: longReply,
+      }),
+  );
+  h.refresh();
+  detail = h.get(thread.id);
+  assert.equal(detail.turns[0].messages[3].text, longReply);
+  assert.match(detail.turns[0].messages[3].text, /END_MARKER$/);
+});
+
+test('stripInlineImports allows plain relative named imports and rejects unsupported forms', async () => {
+  const { stripInlineImports } = await import('../plugins/antigravity/server.mjs');
+  const ok =
+    'import { foo, bar } from \'./shared.js\';\nimport {\n  baz,\n} from "../util.js";\nexport const x = 1;\n';
+  assert.equal(stripInlineImports(ok, 'ok.js').trim(), 'export const x = 1;');
+  for (const bad of [
+    "import { foo as bar } from './shared.js';",
+    "import foo from './shared.js';",
+    "import * as foo from './shared.js';",
+    "import { foo } from 'node:fs';",
+    "import './side.js';",
+  ]) {
+    assert.throws(() => stripInlineImports(bad, 'bad.js'), /Unsupported inline import/);
+  }
+});
+
+test('discover ignores empty UUID dirs before enforcing the 500 transcript limit', async (t) => {
+  const { folder, root, cfg } = await fixture(t);
+  const { discover } = await import('../src/conversations/transcripts.mjs');
+  const brain = path.join(folder, 'brain');
+  fs.mkdirSync(brain, { recursive: true });
+  for (let i = 0; i < 505; i++) {
+    fs.mkdirSync(path.join(brain, uid()));
+  }
+  const files = [];
+  for (let i = 0; i < 2; i++) {
+    const file = path.join(brain, uid(), '.system_generated', 'logs', 'transcript.jsonl');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, json({ workspacePaths: [root] }) + turn(1, `ok-${i}`));
+    files.push(file);
+  }
+  const found = discover(cfg, { id: 's', host: 'app', path: brain });
+  assert.deepEqual(found.sort(), files.sort());
+});
+
+test('readTranscript streams across 256 KiB chunks for incremental append, partial lines, replacement and hydration', async (t) => {
+  const { folder, root, cfg } = await fixture(t);
+  const { readTranscript } = await import('../src/conversations/transcripts.mjs');
+  const id = uid();
+  const logsDir = path.join(folder, 'brain', id, '.system_generated', 'logs');
+  const file = path.join(logsDir, 'transcript.jsonl');
+  const fullFile = path.join(logsDir, 'transcript_full.jsonl');
+  fs.mkdirSync(logsDir, { recursive: true });
+  const big = 'msg '.repeat(75 * 1024).trim();
+  const first =
+    json({ conversationId: id, workspacePaths: [root] }) +
+    json({ step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'Q1' }) +
+    json({
+      step_index: 2,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      content: big,
+      truncated_fields: ['content'],
+    });
+  fs.writeFileSync(file, first);
+  let state = readTranscript(cfg, file);
+  assert.equal(state.turns.length, 1);
+  assert.equal(state.turns[0].messages[1].text, big);
+  assert.equal(state.partial, false);
+  assert.equal(state.replaced, false);
+
+  // Append a partial line across chunk boundary, then complete it.
+  const second = turn(2, 'row '.repeat(70 * 1024).trim());
+  fs.appendFileSync(file, second.slice(0, -1));
+  const partial = readTranscript(cfg, file, state);
+  assert.equal(partial.turns.length, 2);
+  assert.equal(partial.turns[1].complete, false);
+  assert.equal(partial.turns[1].messages.length, 2);
+  assert.equal(partial.partial, true);
+  assert.equal(partial.replaced, false);
+  fs.appendFileSync(file, '\n');
+  state = readTranscript(cfg, file, partial);
+  assert.equal(state.turns.length, 2);
+  assert.equal(state.turns[1].complete, true);
+  assert.equal(state.turns[1].messages.length, 3);
+  assert.equal(state.partial, false);
+  assert.equal(state.replaced, false);
+
+  // Hydrate truncated step from large sibling transcript_full.jsonl.
+  const fullText = big + '_FULL_TAIL';
+  fs.writeFileSync(
+    fullFile,
+    json({ conversationId: id, workspacePaths: [root] }) +
+      json({
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        content: fullText,
+      }),
+  );
+  state = readTranscript(cfg, file, state);
+  assert.equal(state.turns[0].messages[1].text, fullText);
+
+  // Rewrite a single byte inside the committed prefix -> triggers full re-parse (replaced = true).
+  const mutated = first.replace('Q1', 'Q9') + second;
+  fs.writeFileSync(file, mutated);
+  const replaced = readTranscript(cfg, file, state);
+  assert.equal(replaced.replaced, true);
+  assert.equal(replaced.turns[0].messages[0].text, 'Q9');
+});
+
+test('redact truncates secret values by boundary while preserving git SHAs and readable identifiers', async () => {
+  const { redact } = await import('../src/conversations/transcripts.mjs');
+  assert.equal(
+    redact('{"token": "TOPSECRET", "user": "alice"}'),
+    '{"token": "[redacted]", "user": "alice"}',
+  );
+  assert.equal(redact('Authorization: Basic dXNlcjpwYXNz'), 'Authorization: [redacted]');
+  assert.equal(redact('Cookie: sid=1; k=2'), 'Cookie: [redacted]');
+  assert.equal(
+    redact('https://example.com/?token=TOPSECRET&page=2'),
+    'https://example.com/?token=[redacted]&page=2',
+  );
+  const sha1 = '0123456789abcdef0123456789abcdef01234567';
+  const sha256 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const snake = 'default_workspace_permission_policy_setting_name';
+  const camel = 'defaultWorkspacePermissionPolicySettingName';
+  assert.equal(redact(`commit ${sha1} ${sha256}`), `commit ${sha1} ${sha256}`);
+  assert.equal(redact(`${snake} ${camel}`), `${snake} ${camel}`);
+  assert.equal(redact(`api_key=${sha1}`), 'api_key=[redacted]');
+  assert.equal(
+    redact(
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U',
+    ),
+    '[redacted]',
+  );
+  assert.equal(redact('x9K2mP7qR4tV8wZ1aB3cD5eF6gH0jL9nQ2sU4vW7yX'), '[redacted]');
 });

@@ -269,3 +269,26 @@ test('branch switches preserve global mode, cancel pending requests and handoffs
   assert.equal(w.history.get(fork.id).evidence.at(-1).status, 'stopped');
   assert.deepEqual(w.history.get(first.id).evidence, []);
 });
+
+test('TerminalSandbox wrap and wrapAsync report hard link path with pnpm hint and i18n mapping', async (t) => {
+  const { TerminalSandbox, clearProbeCache } = await import('../src/execution/sandbox.mjs');
+  const { translator } = await import('../shared/i18n/index.js');
+  const { cfg, root, write } = await fixture(t);
+  write('deps/a.js', 'module.exports = 1;');
+  fs.linkSync(path.join(root, 'deps', 'a.js'), path.join(root, 'deps', 'b.js'));
+  const sandbox = new TerminalSandbox(cfg);
+  const checkError = (err) => {
+    assert.match(err.message, /Links and special files are not supported in sandbox: deps\/[ab]\.js/);
+    assert.match(err.message, /hard link.*pnpm/i);
+    const zh = translator('zh-CN').message(err.message);
+    assert.match(zh, /沙盒不支持硬链接：deps\/[ab]\.js/);
+    assert.match(zh, /pnpm/);
+    return true;
+  };
+  assert.throws(() => sandbox.wrap({ executable: '/bin/sh', args: ['-c', 'true'] }), checkError);
+  await assert.rejects(sandbox.wrapAsync({ executable: '/bin/sh', args: ['-c', 'true'] }), checkError);
+  clearProbeCache();
+  const missing = new TerminalSandbox({ ...cfg, root: path.join(root, 'missing-dir') });
+  assert.equal(missing.probe({ fresh: true }), false);
+  assert.equal(await missing.probeAsync({ fresh: true }), false);
+});

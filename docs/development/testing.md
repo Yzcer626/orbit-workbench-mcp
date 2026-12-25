@@ -8,7 +8,7 @@
 
 - `cli`、`startup`、`endpoint`：首次依赖准备、演示副本、启动复用、停止与转发失败。Windows 另用 `npm run build:tray` 编译托盘。
 - `mcp`、`reconnect`、`permissions`、`execution`：SDK、授权恢复与失效、命令、权限和隔离。可用的 Linux 或默认 WSL 2 中装有 bubblewrap、Python 3、libseccomp 和 Git 时，设置 `ORBIT_SANDBOX_TEST=1` 验证真实隔离。只操作临时目录。
-- `workspace`、`workspaces`、`conversations`、`panel`：文件恢复、目录切换、交接、模拟插件宿主和标签授权。`i18n` 检查双语键与占位符。
+- `workspace`、`workspaces`、`conversations`、`panel`：文件恢复、目录切换、交接、模拟插件宿主和会话工作区跟随。`i18n` 检查双语键与占位符。
 - `demo` 等真实浏览器用例需要已安装的浏览器。PowerShell 中执行：
 
 ```powershell

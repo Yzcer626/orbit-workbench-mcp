@@ -35,7 +35,7 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 - `review`（审批模式）：每条命令都返回 `pending` 和审批 `id`。用户在本机批准后，调用 `review_status` 获取 `result.jobId`。拒绝、过期或取消的请求不会启动进程。
 - `sandbox`（沙盒模式）：在 Linux 或 Windows 的默认 WSL 2 发行版中用 bubblewrap 自动执行；可写目录是 `/workspace` 和临时空间，不能访问宿主网络。使用 Linux 工具链。推送、外部工作树与访问本机预览被拒绝，隔离失败不回退到宿主。
 - `turbo`（极速模式）：直接启动命令并返回 `done` 和 `result.jobId`，无需轮询审批。**这允许所有已授权客户端在所有项目上执行不受工作区限制的任意本机命令**。`done` 只表示已启动，要用 `job_logs` 检查执行结果。
-- 只有本机控制台或已授权插件控制台可修改全局权限，设置保存在 `ORBIT_HOME/permissions.json`，默认目录为 `%LOCALAPPDATA%\OrbitWorkbench` 或 `~/.local/share/OrbitWorkbench`。旧版 `commands` 和 `workflows` 不再加载；不要传 `name`，也不要将旧的预设名称作为命令执行。
+- 只有本机网页控制台或插件控制台可修改全局权限，设置保存在 `ORBIT_HOME/permissions.json`，默认目录为 `%LOCALAPPDATA%\OrbitWorkbench` 或 `~/.local/share/OrbitWorkbench`。旧版 `commands` 和 `workflows` 不再加载；不要传 `name`，也不要将旧的预设名称作为命令执行。
 
 项目配置示例（启动入口在 `profiles/` 中生成项目配置，`init` 默认写入 `config.json`）：
 

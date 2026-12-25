@@ -2,7 +2,6 @@
 import { hookInput } from './conversations/hooks.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
-import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { defaultConfig, demoConfig, getConfig, home, init, profileId } from './startup/config.mjs';
@@ -42,73 +41,26 @@ function reportConnection(connection, remote, endpoint, funnel) {
   );
   if (!remote) console.log('  ' + t('startup.loopback'));
 }
-async function panelAccess(cfg, headers, input) {
-  const response = await fetch(cfg.admin + '/api/panel', {
-    headers: { ...headers, 'content-type': 'application/json', 'x-orbit-project': cfg.projectId },
-    method: 'POST',
-    body: JSON.stringify(input),
-    redirect: 'error',
-    signal: AbortSignal.timeout(3000),
-  });
-  ensure(response.ok, 'Panel unavailable');
-  return response.json();
-}
-async function reportLaunch({ consoleOpened, status, panel }, cfg, headers) {
+function reportLaunch({ consoleOpened, status, panel }) {
   if (consoleOpened === false) console.warn('  ' + t('cli.consoleFailed'));
   console.log('  ' + t.value('launch', status));
   if (!panel) return;
   if (panel === 'missing') {
     if (!['app', 'opened', 'reused', 'manual'].includes(status)) return;
     console.warn(t('cli.panelMissing'));
-    if (!process.stdin.isTTY || !process.stdout.isTTY) return;
   } else console.log('  Orbit Workbench · ' + t('cli.panelReady'));
-  const access = (input) => panelAccess(cfg, headers, input);
-  // Let first-time users install/open the tab without rerunning this launcher.
-  // A missing tab is not a reason to restore summary access automatically.
-  const { enabled, linked, needsCode } = panel === 'missing' ? {} : await access({ activate: true });
-  if (linked && !needsCode && panel === 'reused') return;
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    if (!enabled && !linked) console.warn(t('cli.panelDenied'));
-    return;
-  }
-  const { until } = await access({ offer: true });
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const signal = AbortSignal.timeout(Math.max(1, until - Date.now()));
-  try {
-    console.log(t('cli.panelConsent', { project: cfg.root }));
-    while (!signal.aborted) {
-      const answer = (await rl.question(t('cli.panelCode') + ' ', { signal })).trim();
-      if (!answer) return;
-      if (/^r$/i.test(answer)) {
-        await access({ session: 'console', remember: true });
-        console.log(t('readOnlyPanel'));
-        return;
-      }
-      if (/^\d{8}$/.test(answer) && (await access({ code: answer })).linked) {
-        console.log(t('panelLinked'));
-        return;
-      }
-      console.warn(t('panelWrongCode'));
-    }
-  } catch (err) {
-    if (!signal.aborted) throw err;
-  } finally {
-    rl.close();
-    await access({ cancel: true });
-  }
 }
 async function reuse(cfg, link, mode) {
   const running = await runningProfile(cfg, link);
   if (!running) return false;
   const { url, headers, state } = running;
-  const active = { ...cfg, root: state.root || cfg.root, projectId: state.projectId || cfg.projectId };
-  console.log(t('cli.reused'), active.root);
+  console.log(t('cli.reused'), state.root || cfg.root);
   console.log('  ' + t('console') + '    ' + url.href);
   if (state.funnel?.error) console.warn('Orbit:', t.message(state.funnel.error));
   reportConnection(state.connection, !!cfg.publicOrigin, state.endpoint, state.funnel);
   if (mode) {
     // Older services may launch an external browser or support only summaries.
-    if (mode === 'antigravity' && !state.panelConsole) {
+    if (mode === 'antigravity' && state.panelConsole !== 2) {
       console.warn(t('cli.restartForPanel'));
       return true;
     }
@@ -120,7 +72,7 @@ async function reuse(cfg, link, mode) {
       signal: AbortSignal.timeout(85000),
     });
     ensure(opened.ok, 'Cannot verify this workbench');
-    await reportLaunch(await opened.json(), active, headers);
+    reportLaunch(await opened.json());
   }
   return true;
 }
@@ -295,9 +247,7 @@ async function main() {
     reportConnection(service.auth.status(), !!cfg.publicOrigin, service.auth.resource.href, service.funnel);
     if (mode) {
       startTray(cfg);
-      await reportLaunch(await (service.appLaunch ?? service.startup.launch(mode)), active, {
-        'x-orbit-admin': service.key,
-      });
+      reportLaunch(await (service.appLaunch ?? service.startup.launch(mode)));
     }
   }
 }

@@ -57,10 +57,10 @@ export class Workspace {
     return this.rules.get(dir).rules;
   }
   // Validate every ancestor, even for an as-yet nonexistent target.
-  resolve(rel, write = false, discover = false) {
+  _resolve(rel, write = false, discover = false) {
     ensure(typeof rel === 'string' && rel.length > 0 && rel.length < 500, 'Use a project-relative path');
     ensure(fs.realpathSync.native(this.root) === this.root, 'Workspace root changed');
-    if (rel === '.' && !write) return this.root;
+    if (rel === '.' && !write) return { abs: this.root, parts: [], filters: [] };
     const parts = rel.split('/');
     ensure(
       parts.length <= 40 &&
@@ -90,7 +90,10 @@ export class Workspace {
       for (const [rule, start] of filters)
         ensure(!rule.ignores(parts.slice(start, i + 1).join('/') + tail), 'Ignored path');
     }
-    return current;
+    return { abs: current, parts, filters };
+  }
+  resolve(rel, write = false, discover = false) {
+    return this._resolve(rel, write, discover).abs;
   }
   bytes(rel, optional = false) {
     const file = this.resolve(rel);
@@ -134,26 +137,64 @@ export class Workspace {
   }
   *walk(start = '.', depth = 40, dirs = false) {
     let scanned = 0;
-    const visit = function* (ws, dir, remaining) {
-      const abs = ws.resolve(dir, false, true);
-      ensure(fs.statSync(abs).isDirectory(), 'Not a directory');
+    const initial = this._resolve(start, false, true);
+    ensure(fs.statSync(initial.abs).isDirectory(), 'Not a directory');
+    const visit = function* (ws, abs, relPrefix, parts, filters, remaining) {
+      let localPolicy;
+      try {
+        localPolicy = ws.policy(abs);
+      } catch {
+        return;
+      }
+      const nextFilters = localPolicy ? [...filters, [localPolicy, parts.length]] : filters;
       for (const entry of fs
         .readdirSync(abs, { withFileTypes: true })
         .sort((a, b) => a.name.localeCompare(b.name))) {
         if (++scanned > 12000) throw new Error('Too many entries. Choose a smaller subdirectory.');
-        const rel = (dir === '.' ? '' : dir + '/') + entry.name;
+        const name = entry.name;
+        const rel = relPrefix ? `${relPrefix}/${name}` : name;
+        if (
+          !name ||
+          name === '.' ||
+          name === '..' ||
+          rel.length >= 500 ||
+          parts.length >= 40 ||
+          invalid.test(name) ||
+          deny.test(name) ||
+          generated.test(name) ||
+          entry.isSymbolicLink() ||
+          (!entry.isDirectory() && !entry.isFile())
+        )
+          continue;
+        const isDir = entry.isDirectory();
+        const tail = isDir ? '/' : '';
+        if (ws.filters.ignores(rel + tail)) continue;
+        const childParts = [...parts, name];
+        if (nextFilters.some(([rule, offset]) => rule.ignores(childParts.slice(offset).join('/') + tail)))
+          continue;
+        const childAbs = path.join(abs, name);
         try {
-          ws.resolve(rel, false, true);
+          const info = fileInfo(childAbs);
+          if (
+            !info ||
+            info.isSymbolicLink() ||
+            !(info.isDirectory() || (info.isFile() && info.nlink === 1)) ||
+            !inside(ws.root, fs.realpathSync.native(childAbs))
+          )
+            continue;
+          if (info.isDirectory()) {
+            if (fileInfo(path.join(childAbs, '.git'))) continue;
+            if (dirs) yield rel + '/';
+            if (remaining > 1) yield* visit(ws, childAbs, rel, childParts, nextFilters, remaining - 1);
+          } else if (info.isFile()) {
+            yield rel;
+          }
         } catch {
           continue;
         }
-        if (entry.isDirectory()) {
-          if (dirs) yield rel + '/';
-          if (remaining > 1) yield* visit(ws, rel, remaining - 1);
-        } else if (entry.isFile()) yield rel;
       }
     };
-    yield* visit(this, start, depth);
+    yield* visit(this, initial.abs, initial.parts.join('/'), initial.parts, initial.filters, depth);
   }
   search({ query, queries, paths, regex = false, matchCase = false, dir = '.', suffix = '', limit = 60 }) {
     const hits = [];

@@ -19,7 +19,7 @@ Orbit installs missing or mismatched runtime dependencies from its lockfile with
 - **Open your project.** Drop a trusted folder onto either launcher or append `-- "D:\Projects\my-app"` to either command. Orbit stores its configuration outside the project. It does not automatically install your project’s dependencies or run its scripts.
 - **Return to it next time.** Choose **Settings → One-click launch & reconnection → Set as default**. Both launchers share the default project, permissions and reconnection settings. You can switch launchers without stopping the service.
 
-Browser sign-in, [plugin control](antigravity.en.md) and MCP authorization are separate. Follow [Gemini setup](gemini-setup.en.md), ask for `project_info` and compare its result with the project and request status in the console. Use a new private link after restarting. [Arguments, upgrades and reconnection](configuration.en.md)
+The [plugin console](antigravity.en.md) connects and follows the conversation workspace without a code. Browser sign-in and MCP authorization remain separate. Follow [Gemini setup](gemini-setup.en.md), ask for `project_info` and compare its result with the project and request status in the console. Use a new private link after restarting. [Arguments, upgrades and reconnection](configuration.en.md)
 
 ## Edit and verify
 
@@ -37,9 +37,11 @@ Check that the demo copy is open and the bottom bar says **Approval mode**. Send
 
 Hover over ⓘ, tap it or focus it with `Tab` for help. Press `Esc` to dismiss. Confirmation dialogs explain the consequences directly.
 
+**Tip:** When available, you can use the web client's Agent mode or Task mode instead of harness `goal` and `schedule` commands.
+
 ## Language
 
-The console defaults to Simplified Chinese. Changing the language preserves session, theme and permissions. Only the local or authorized plugin console can set `preferences.json` under `ORBIT_HOME`. Consent, CLI and diagnostics follow this preference. A read-only panel otherwise follows its host. Translations are under `shared/i18n/`. Paths, commands, output, diffs and user messages stay verbatim. Preview, export and handoff share the same Markdown.
+The console defaults to Simplified Chinese. Changing the language preserves session, theme and permissions. Only the local web or plugin console can set `preferences.json` under `ORBIT_HOME`. Consent, CLI and diagnostics follow this preference. The plugin otherwise follows its host language. Translations are under `shared/i18n/`. Paths, commands, output, diffs and user messages stay verbatim. Preview, export and handoff share the same Markdown.
 
 ## Stop and troubleshoot
 

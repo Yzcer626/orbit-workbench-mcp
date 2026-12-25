@@ -84,14 +84,19 @@ export class Workspaces {
     this.startup = startup;
     this.visited = new Map();
   }
-  list(embedded) {
-    const current = this.auth.w.cfg.projectId;
-    return [...this.visited.values()].filter(
-      ({ projectId }) =>
-        projectId !== current && (!embedded || this.panel.control?.folders?.has(projectId)),
+  list() {
+    return [...this.visited.values()].filter(({ projectId }) => projectId !== this.auth.w.cfg.projectId);
+  }
+  ensureIdle() {
+    const current = this.auth.w;
+    ensure(
+      !current.busy &&
+        !current.jobs.list().some((j) => j.status === 'running') &&
+        ![...current.reviews.values()].some((r) => r.status === 'running'),
+      'Stop active tasks before switching workspaces',
     );
   }
-  async open(folder, expectedMode, verify = () => {}, seed) {
+  async open(folder, expectedMode, verify = () => {}) {
     const { auth, panel, startup } = this;
     const previous = auth.w;
     const check = () => {
@@ -99,12 +104,7 @@ export class Workspaces {
       verify();
       ensure(expectedMode, 'Permissions changed; request a new review');
       previous.permissions.evaluate({ expectedMode });
-      ensure(
-        !previous.busy &&
-          !previous.jobs.list().some((j) => j.status === 'running') &&
-          ![...previous.reviews.values()].some((r) => r.status === 'running'),
-        'Stop active tasks before switching workspaces',
-      );
+      this.ensureIdle();
       const target = locationFor(previous.cfg, folder.root);
       ensure(
         target.root === folder.root && target.projectId === folder.projectId,
@@ -123,7 +123,7 @@ export class Workspaces {
       fs.mkdirSync(location.state, { recursive: true, mode: 0o700 });
       next = new Workbench(original ? auth.cfg : { ...auth.cfg, ...location, browserOrigins: [] });
       next.permissions.evaluate({ expectedMode });
-      this.panel = panel.changeWorkspace(next, seed);
+      this.panel = panel.changeWorkspace(next);
     } catch (error) {
       lock?.close();
       await next?.close();

@@ -23,24 +23,25 @@ export async function inspectCode(ws, params) {
       partial = true;
     }
   }
-  active++;
   const worker = new Worker(new URL(import.meta.url), {
     workerData: { params, files },
     execArgv: [],
     resourceLimits: { maxOldGenerationSizeMb: 320 },
   });
+  active++;
+  let timer;
   try {
     const result = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Language worker timed out')), 15000);
+      timer = setTimeout(() => reject(new Error('Language worker timed out')), 15000);
       worker.once('message', (m) => (m.error ? reject(new Error(m.error)) : resolve(m.result)));
       worker.once('error', reject);
       worker.once('exit', (code) => {
-        clearTimeout(timer);
         if (code !== 0) reject(new Error('Language worker stopped'));
       });
     });
     return { files: files.size, partial, result };
   } finally {
+    clearTimeout(timer);
     await worker.terminate();
     active--;
   }

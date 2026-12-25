@@ -90,7 +90,7 @@ export async function diagnostics(cfg) {
     sandbox:
       globalMode(cfg.storage) !== 'sandbox'
         ? 'None'
-        : new TerminalSandbox(cfg).probe()
+        : (await new TerminalSandbox(cfg).probeAsync({ fresh: true }))
           ? 'Verified'
           : 'Unavailable',
     metadata,

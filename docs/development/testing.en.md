@@ -8,7 +8,7 @@ From the repository root run `npm ci --ignore-scripts`, `npm run check` (recursi
 
 - `cli`, `startup`, `endpoint`: first installation, demo, service reuse, shutdown and forwarding failures. On Windows also run `npm run build:tray`.
 - `mcp`, `reconnect`, `permissions`, `execution`: SDK, grant restoration and expiry, commands and isolation. For live isolation set `ORBIT_SANDBOX_TEST=1` with bubblewrap, Python 3, libseccomp and Git installed on Linux or the default WSL 2 distribution. This uses a temporary workspace.
-- `workspace`, `workspaces`, `conversations`, `panel`: recovery, switching, handoffs, simulated host and view grants. `i18n` checks translated keys and placeholders.
+- `workspace`, `workspaces`, `conversations`, `panel`: recovery, switching, handoffs, automatic workspace matching and simulated plugin views. `i18n` checks translated keys and placeholders.
 - Real browser tests including `demo` require an installed browser. In PowerShell:
 
 ```powershell

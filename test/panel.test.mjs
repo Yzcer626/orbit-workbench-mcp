@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { conversationWorkspace } from '../src/integrations/panel-context.mjs';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -10,7 +13,7 @@ import { channel } from '../plugins/antigravity/channel.js';
 import { launch } from '../src/execution/browser.mjs';
 import { base, configure } from '../src/startup/config.mjs';
 import { serve } from '../src/transport/http.mjs';
-import { load, save, token } from '../src/common.mjs';
+import { hash, load, save, token, uid } from '../src/common.mjs';
 import { Workbench } from '../src/workbench.mjs';
 import { fixture, port } from './fixture.mjs';
 
@@ -18,12 +21,16 @@ async function host(t, options) {
   const f = await fixture(t);
   const service = await serve(f.w, false, undefined, options);
   t.after(() => service.close());
-  const client = new Client({ name: 'app-host', version: '1' });
+  const client = new Client({ name: 'app-host', version: '1' }, { capabilities: { roots: {} } });
+  const context = { roots: [] };
+  client.setRequestHandler(ListRootsRequestSchema, () => ({
+    roots: context.roots.map((dir) => ({ uri: pathToFileURL(dir).href })),
+  }));
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [path.join(base, 'plugins', 'antigravity', 'server.mjs')],
-      env: { ORBIT_HOME: f.storage },
+      env: { ORBIT_HOME: f.storage, LOCALAPPDATA: f.storage },
     }),
   );
   t.after(() => client.close());
@@ -38,6 +45,10 @@ async function host(t, options) {
   };
   const call = async (args) =>
     (await client.callTool({ name: 'orbit_panel_channel', arguments: args })).structuredContent;
+  const html = (await client.readResource({ uri: 'ui://orbit/workbench.html' })).contents[0].text;
+  const app = html.match(/const orbitAppInstance = "([\w-]+)"/)[1];
+  assert.ok(!html.includes(service.key));
+  assert.ok(!html.includes(load(path.join(f.storage, 'panel-' + f.cfg.adminPort + '.json')).key));
   async function view() {
     const local = await channel();
     const view = local.publicKey;
@@ -46,6 +57,9 @@ async function host(t, options) {
     let counter = 0,
       last;
     return {
+      async open(follow = true) {
+        return this.send({ app, follow });
+      },
       async send(value = {}) {
         const seq = ++counter;
         last = { view, seq, box: await cipher.seal(`request:${seq}`, value) };
@@ -56,18 +70,18 @@ async function host(t, options) {
       replay: () => call(last),
     };
   }
-  return { ...f, service, client, post, view };
+  return { ...f, service, client, post, view, context };
 }
 
-test('interactive App launch links just the requested tab, reuses it and detects a replaced iframe', async (t) => {
-  const { cfg, raw, service, storage, view, client } = await host(t);
+test('cold and reused App views connect without a prompt or summary sharing', async (t) => {
+  const { cfg, raw, storage, service, client, view } = await host(t);
   cfg.filename = path.join(storage, 'profile.json');
   save(cfg.filename, raw);
-  fs.writeFileSync(path.join(storage, `console-${cfg.adminPort}.txt`), `${cfg.admin}/#${service.key}`);
   service.startup.run = () => ({ status: 'reused', panel: 'reused' });
-  async function run(tab, expectPrompt) {
-    // Pipe input to the real launcher in a temporary home. No desktop or public network.
-    const child = spawn(
+  const first = await view();
+  const original = (await first.open()).link;
+  for (let i = 0; i < 2; i++) {
+    const { stdout } = await promisify(execFile)(
       process.execPath,
       [
         '--import',
@@ -79,175 +93,188 @@ test('interactive App launch links just the requested tab, reuses it and detects
       ],
       { cwd: base, env: { ...process.env, ORBIT_HOME: storage }, windowsHide: true, timeout: 10000 },
     );
-    const done = once(child, 'close');
-    let output = '',
-      prompt = false,
-      errors = '';
-    child.stderr.on('data', (chunk) => (errors += chunk));
-    child.stdout.setEncoding('utf8');
-    for await (const data of child.stdout) {
-      output += data;
-      if (!prompt && output.includes('8 位数字')) {
-        prompt = true;
-        const { link, summary } = await tab.send();
-        assert.equal(summary, undefined);
-        assert.match(link.code, /^\d{8}$/);
-        child.stdin.end(link.code + '\n');
-      }
-    }
-    assert.equal((await done)[0], 0, errors);
-    assert.equal(prompt, expectPrompt);
-    assert.match(output, /Orbit Workbench/);
+    assert.match(stdout, /Orbit Workbench/);
+    assert.doesNotMatch(stdout, /8 位数字|授权插件控制台/);
+    const next = await view();
+    const { link } = await next.open();
+    assert.ok(link.binding && link.binding !== original.binding);
+    assert.equal((await next.send({ ...link, path: 'state' })).data.root, cfg.root);
+    assert.equal((await first.send({ ...original, path: 'state' })).data.root, cfg.root);
   }
-  const first = await view();
-  await run(first, true);
-  const { link } = await first.send();
-  assert.ok(link.binding);
   assert.equal(
     (await client.callTool({ name: 'orbit_workbench', arguments: {} })).structuredContent.offline,
     true,
   );
-  await run(first, false);
-  assert.equal((await first.send()).link.binding, link.binding);
-  const reloaded = await view();
-  assert.equal((await reloaded.send()).link.binding, undefined);
-  await run(reloaded, true);
-  assert.ok((await reloaded.send()).link.binding);
-  assert.ok((await first.send({ ...link, path: 'state' })).locked);
   assert.ok(!fs.existsSync(path.join(cfg.state, 'panel-consent.json')));
   assert.equal(service.startup.tickets.size, 0);
 });
 
-test('only a locally confirmed view can dispatch console requests; codes, replays and project switches fail closed', async (t) => {
-  const { w, cfg, root, storage, folder, post, view, client, service } = await host(t);
+test('tool-only channels, stale bindings and replayed calls cannot control the console', async (t) => {
+  const { w, cfg, root, post, view, client, service } = await host(t);
   const tab = await view(),
     other = await view();
   const proposed = w.propose({
     title: 'private operation',
     operations: [{ kind: 'create', path: 'approved', text: 'approved' }],
   });
-  const request = {
-    projectId: cfg.projectId,
-    binding: 'invalid',
-    path: `reviews/${proposed.id}/approve`,
-    data: {},
-  };
+  const { link } = await tab.open();
+  const request = { ...link, path: 'reviews/' + proposed.id + '/approve', data: {} };
+  assert.ok((await other.send()).locked);
+  assert.ok((await other.send({ app: token(), follow: true })).locked);
   assert.ok((await other.send(request)).locked);
-  await post({ session: 'console', remember: true });
-  const { key } = load(path.join(cfg.state, 'panel.json'));
-  const headers = { 'x-orbit-panel': key, 'x-orbit-view': token() };
-  assert.equal((await fetch(cfg.admin + '/api/state', { headers })).status, 401);
-  assert.equal((await fetch(cfg.issuer + '/panel/link', { headers })).status, 404);
-  const summary = await tab.send();
-  assert.equal(summary.link.code, undefined);
-  assert.equal(summary.link.binding, undefined);
-  assert.equal(summary.summary.reviews[0].id, proposed.id);
-  assert.ok((await tab.send(request)).locked);
-  await post({ offer: true });
-  const {
-    link: { code },
-  } = await tab.send();
-  assert.match(code, /^\d{8}$/);
-  const second = await other.send();
-  assert.notEqual(second.link.code, code);
-  assert.equal((await post({ code: '00000000' })).linked, false);
-  assert.equal((await post({ code })).linked, true);
-  assert.equal((await post({ code })).linked, false);
-  const {
-    link: { binding },
-  } = await tab.send();
-  assert.ok(binding);
-  request.binding = binding;
+  await other.open();
   assert.ok((await other.send(request)).locked);
-  assert.equal((await other.send()).link.binding, undefined);
-  assert.equal(
-    (await fetch(cfg.admin + '/api/state', { headers: { ...headers, 'x-orbit-binding': binding } })).status,
-    401,
-  );
+  assert.ok((await tab.send({ ...request, path: 'workspaces/follow', data: { root } })).locked);
   assert.ok((await tab.send({ ...request, path: 'panel', data: { offer: true } })).locked);
   assert.ok((await tab.send({ ...request, path: 'jobs', data: { command: 'node --version' } })).locked);
-  const model = await client.callTool({ name: 'orbit_workbench', arguments: { ...request, code } });
+  await post({ session: 'console', remember: true });
+  const { key } = load(path.join(cfg.state, 'panel.json'));
+  const headers = { 'x-orbit-panel': key, 'x-orbit-view': token(), 'x-orbit-project': cfg.projectId };
+  assert.equal((await fetch(cfg.admin + '/api/state', { headers })).status, 401);
+  assert.equal(
+    (await fetch(cfg.issuer + '/api/workspaces/follow', { method: 'POST', headers })).status,
+    404,
+  );
+  const model = await client.callTool({ name: 'orbit_workbench', arguments: request });
   assert.doesNotMatch(JSON.stringify(model), /private operation|binding|approved/);
   assert.equal((await w.review(proposed.id)).status, 'pending');
-  const selector = path.join(storage, 'panel.json');
-  const different = path.join(folder, 'other');
-  fs.mkdirSync(different);
-  const cfg2 = configure({ root: different, adminPort: await port(), mcpPort: await port() }, storage);
-  const otherService = await serve(new Workbench(cfg2));
-  t.after(() => otherService.close());
-  await fetch(cfg2.admin + '/api/panel', {
-    method: 'POST',
-    headers: { 'x-orbit-admin': otherService.key, 'content-type': 'application/json' },
-    body: JSON.stringify({ session: 'console' }),
-  });
-  assert.ok((await tab.send(request)).locked);
-  assert.ok((await tab.send({ ...request, path: 'permissions', data: { mode: 'turbo' } })).locked);
-  assert.equal(w.permissions.resolve().mode, 'review');
-  assert.ok(!fs.existsSync(path.join(root, 'approved')));
-  save(selector, { projectId: cfg.projectId });
   assert.equal((await tab.send(request)).data.status, 'done');
   assert.deepEqual(await tab.replay(), { unavailable: true });
   assert.equal(fs.readFileSync(path.join(root, 'approved'), 'utf8'), 'approved');
-  assert.deepEqual(await post({ activate: true }), { enabled: true, linked: true });
   await post({}, 'auth/reset');
-  assert.ok((await tab.send({ ...request, path: 'state', data: undefined })).locked);
-  assert.deepEqual(load(path.join(cfg.state, 'panel-consent.json')), { enabled: false });
-  await post({ offer: true });
-  const next = (await tab.send()).link.code;
-  await post({ cancel: true });
-  assert.equal((await post({ code: next })).linked, false);
-  await post({ offer: true });
-  assert.ok((await post({ code: (await tab.send()).link.code })).linked);
+  assert.equal((await tab.send({ ...link, path: 'state' })).data.connection.authorized, 0);
+  assert.equal(
+    (await client.callTool({ name: 'orbit_workbench', arguments: {} })).structuredContent.offline,
+    true,
+  );
   await service.close();
   const restart = await serve(new Workbench(cfg));
   t.after(() => restart.close());
-  assert.ok((await tab.send(request)).locked);
+  assert.ok((await tab.send({ ...link, path: 'state' })).locked);
+  assert.notEqual((await tab.open()).link.binding, link.binding);
 });
 
-test('plugin workspace picker never redirects the current service to another running service', async (t) => {
-  const { cfg, storage, folder, post, view } = await host(t);
+test('opening the console follows one host folder; background updates and stale views cannot switch it back', async (t) => {
+  const { cfg, folder, service, view, context } = await host(t);
+  const target = path.join(folder, 'other 项目');
+  fs.mkdirSync(target);
+  service.auth.localToken();
+  const endpoint = service.auth.resource.href;
+  const tab = await view(),
+    other = await view();
+  const before = (await tab.open()).link;
+  context.roots = [target];
+  assert.equal((await tab.send({ ...before, path: 'state' })).data.root, cfg.root);
+  const { link, switched } = await other.open();
+  assert.ok(switched);
+  assert.equal(service.auth.w.cfg.root, target);
+  const state = (await other.send({ ...link, path: 'state' })).data;
+  assert.equal(state.endpoint, endpoint);
+  assert.equal(state.connection.authorized, 1);
+  assert.equal(state.root, target);
+  assert.ok((await tab.send({ ...before, path: 'permissions', data: { mode: 'turbo' } })).locked);
+  assert.equal(service.auth.w.permissions.resolve().mode, 'review');
+  context.roots = [cfg.root];
+  const reconnected = await tab.open(false);
+  assert.equal(reconnected.link.projectId, link.projectId);
+  context.roots = [cfg.root, target];
+  assert.equal((await tab.open()).issue, 'panelUnknownWorkspace');
+  assert.equal(service.auth.w.cfg.root, target);
+  context.roots = [];
+  assert.equal((await tab.open()).link.projectId, link.projectId);
+  context.roots = [cfg.root];
+  const back = (await tab.open()).link;
+  assert.equal(back.projectId, cfg.projectId);
+  assert.notEqual(back.binding, before.binding);
+  assert.ok((await tab.send({ ...before, path: 'state' })).locked);
+});
+
+test('automatic following respects pending work, active jobs and elevated access', async (t) => {
+  const { w, cfg, folder, service, view, context } = await host(t);
+  const target = path.join(folder, 'destination');
+  fs.mkdirSync(target);
+  context.roots = [target];
   const tab = await view();
-  const selector = path.join(storage, 'panel.json');
+  w.busy = true;
+  assert.match((await tab.open()).error, /active tasks/);
+  w.busy = false;
+  assert.equal(service.auth.w.cfg.root, cfg.root);
+  service.auth.localToken();
+  w.permissions.update({ mode: 'turbo' });
+  assert.equal((await tab.open()).choice.root, target);
+  w.permissions.update({ mode: 'review' });
+  const r = w.propose({ title: 'edit', operations: [{ kind: 'create', path: 'file', text: 'draft' }] });
+  const { link, choice } = await tab.open();
+  assert.equal(choice.root, target);
+  const another = await view();
+  assert.notEqual((await another.open()).choice.selection, choice.selection);
+  assert.equal((await w.review(r.id)).status, 'pending');
+  const data = {
+    source: cfg.projectId,
+    projectId: choice.projectId,
+    expectedMode: choice.expectedMode,
+    selection: choice.selection,
+  };
+  assert.equal((await tab.send({ ...link, path: 'workspaces', data })).data.projectId, choice.projectId);
+  assert.equal(service.auth.w.cfg.root, target);
+});
+
+test('match an existing service before switching; do not guess among multiple services', async (t) => {
+  const { cfg, storage, folder, view, context, post, service } = await host(t);
   const root = path.join(folder, 'other');
   fs.mkdirSync(root);
-  const second = new Workbench(
-    configure({ root, adminPort: await port(), mcpPort: await port() }, storage),
+  const second = await serve(
+    new Workbench(configure({ root, adminPort: await port(), mcpPort: await port() }, storage)),
   );
-  const other = await serve(second);
-  t.after(() => other.close());
-  const manage = async (data) =>
-    (
-      await fetch(second.cfg.admin + '/api/panel', {
-        method: 'POST',
-        headers: { 'x-orbit-admin': other.key, 'content-type': 'application/json' },
-        body: JSON.stringify(data),
-      })
-    ).json();
-  await manage({ session: 'console' });
-  await post({ offer: true });
-  await post({ code: (await tab.send()).link.code });
-  const { binding } = (await tab.send()).link;
-  const source = { projectId: cfg.projectId, binding, path: 'workspaces' };
-  assert.deepEqual((await tab.send(source)).data, []);
-  const dest = { projectId: second.cfg.projectId };
-  assert.ok((await tab.send({ ...source, data: dest })).locked);
-  assert.equal(load(selector).projectId, cfg.projectId);
-  await manage({ offer: true });
-  await manage({ code: (await tab.send()).link.code });
-  const target = { ...dest, binding: (await tab.send()).link.binding, path: 'workspaces' };
-  assert.deepEqual((await tab.send(target)).data, []);
-  const input = { source: second.cfg.projectId, projectId: cfg.projectId, expectedMode: 'review' };
-  assert.match((await tab.send({ ...target, data: input })).error, /expired/);
-  assert.equal(load(selector).projectId, second.cfg.projectId);
-  assert.ok((await tab.send({ ...source, path: 'state' })).locked);
-  assert.equal((await tab.send()).link.binding, target.binding);
-  assert.ok((await tab.send({ ...target, path: 'workspace', data: dest })).locked);
+  t.after(() => second.close());
+  const tab = await view();
+  assert.equal((await tab.open()).issue, 'panelManyServices');
+  await post({ activate: true });
+  assert.equal((await tab.open()).link.projectId, cfg.projectId);
+  context.roots = [root];
+  const { link } = await tab.open();
+  assert.equal((await tab.send({ ...link, path: 'state' })).data.root, root);
+  assert.equal(service.auth.w.cfg.root, cfg.root);
+  context.roots = [cfg.root];
+  assert.equal((await tab.open()).link.projectId, cfg.projectId);
+  assert.equal(second.auth.w.cfg.root, root);
 });
 
-test('plugin folder selection is native, bound to the confirmed view and mode, and single-use', async (t) => {
+test('existing conversation uses only its own local workspace metadata, not the last hook', async (t) => {
+  const { storage, root, folder } = await fixture(t);
+  const database = path.join(folder, 'summaries.db');
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(database);
+  const one = uid(),
+    multi = uid(),
+    unknown = uid(),
+    remote = uid();
+  try {
+    db.exec('CREATE TABLE conversation_summaries(conversation_id TEXT, workspace_uris TEXT)');
+    const insert = db.prepare('INSERT INTO conversation_summaries VALUES(?,?)');
+    const uri = pathToFileURL(root).href;
+    insert.run(one, JSON.stringify([uri]));
+    insert.run(multi, JSON.stringify([uri, uri]));
+    insert.run(remote, JSON.stringify(['file://server/private']));
+  } finally {
+    db.close();
+  }
+  const hint = path.join(storage, 'panel-activity.json');
+  save(hint, { id: hash(unknown), root: folder, at: Date.now() });
+  const match = await conversationWorkspace(one, database, storage);
+  assert.equal(match.root, root);
+  assert.equal(match.native, one.slice(0, 8));
+  for (const id of [multi, remote, 'bad', uid()])
+    assert.equal((await conversationWorkspace(id, database, storage)).issue, 'panelUnknownWorkspace');
+  assert.equal((await conversationWorkspace(unknown, database, storage)).root, folder);
+  save(hint, { id: hash(unknown), root: folder, at: 1 });
+  assert.equal((await conversationWorkspace(unknown, database, storage)).issue, 'panelUnknownWorkspace');
+});
+
+test('plugin folder selection is native, bound to the originating view and mode, and single-use', async (t) => {
   let selected,
     picks = 0;
-  const { cfg, folder, storage, post, view, w, service, client } = await host(t, {
+  const { cfg, folder, storage, view, w, service, client } = await host(t, {
     pickFolder: async () => {
       ++picks;
       return selected;
@@ -257,10 +284,8 @@ test('plugin folder selection is native, bound to the confirmed view and mode, a
   fs.mkdirSync(root);
   const tab = await view(),
     other = await view();
-  const selector = path.join(storage, 'panel.json');
-  await post({ offer: true });
-  await post({ code: (await tab.send()).link.code });
-  const source = { projectId: cfg.projectId, binding: (await tab.send()).link.binding, path: 'workspaces' };
+  const source = { ...(await tab.open()).link, path: 'workspaces' };
+  const second = (await other.open()).link;
   const pick = { ...source, data: { pick: true } };
   assert.ok((await other.send(pick)).locked);
   assert.ok((await tab.send({ ...source, data: { root } })).locked);
@@ -279,12 +304,13 @@ test('plugin folder selection is native, bound to the confirmed view and mode, a
     const { data } = await tab.send(pick);
     assert.equal(data.root, root);
     assert.equal(data.expectedMode, 'review');
-    assert.equal(load(selector).projectId, cfg.projectId);
+    assert.equal(service.auth.w.cfg.projectId, cfg.projectId);
     const { projectId, selection, expectedMode } = data;
     return { ...source, data: { projectId, selection, expectedMode, source: cfg.projectId } };
   };
   const wrong = await choose();
   assert.ok((await other.send(wrong)).locked);
+  assert.match((await other.send({ ...wrong, ...second })).error, /expired/);
   assert.match(
     (await tab.send({ ...source, data: { ...wrong.data, projectId: cfg.projectId } })).error,
     /expired/,
@@ -303,11 +329,11 @@ test('plugin folder selection is native, bound to the confirmed view and mode, a
   const url = service.auth.resource.href;
   const reply = await tab.send(confirm);
   assert.deepEqual(reply, { data: { projectId } });
-  assert.deepEqual(load(selector), { projectId });
-  const { link } = await tab.send();
+  assert.equal(service.auth.w.cfg.projectId, projectId);
+  const { link } = await tab.open(false);
   assert.ok(link.binding && link.binding !== source.binding);
-  assert.equal(link.summary, false);
-  assert.equal((await other.send()).link.binding, undefined);
+  assert.equal(link.projectId, projectId);
+  assert.ok((await other.send({ ...second, path: 'state' })).locked);
   assert.ok(
     (await client.callTool({ name: 'orbit_panel_status', arguments: {} })).structuredContent.offline,
   );
@@ -328,61 +354,13 @@ test('plugin folder selection is native, bound to the confirmed view and mode, a
   };
   assert.deepEqual((await tab.send(back)).data, { projectId: cfg.projectId });
   assert.ok((await tab.send(confirm)).locked);
-  const fresh = { ...source, binding: (await tab.send()).link.binding };
+  const fresh = { ...source, binding: (await tab.open(false)).link.binding };
   assert.notEqual(fresh.binding, source.binding);
   assert.deepEqual((await tab.send(fresh)).data, [{ root, projectId }]);
   assert.equal((await tab.send({ ...fresh, path: 'state' })).data.endpoint, url);
 });
 
-test('a folder choice cannot take control from another plugin view or survive revocation', async (t) => {
-  let root;
-  const { cfg, folder, storage, post, view } = await host(t, { pickFolder: async () => root });
-  root = path.join(folder, 'another');
-  fs.mkdirSync(root);
-  const second = new Workbench(
-    configure({ root, adminPort: await port(), mcpPort: await port() }, storage),
-  );
-  const service = await serve(second);
-  t.after(() => service.close());
-  const manage = async (data) =>
-    fetch(second.cfg.admin + '/api/panel', {
-      method: 'POST',
-      headers: { 'x-orbit-admin': service.key, 'content-type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-  const first = await view(),
-    other = await view();
-  await manage({ offer: true });
-  await manage({ code: (await other.send()).link.code });
-  const binding = (await other.send()).link.binding;
-  assert.ok(binding);
-  await post({ offer: true });
-  await post({ code: (await first.send()).link.code });
-  const source = {
-    projectId: cfg.projectId,
-    binding: (await first.send()).link.binding,
-    path: 'workspaces',
-  };
-  const pick = { ...source, data: { pick: true } };
-  const choose = async () => {
-    const { projectId, expectedMode, selection } = (await first.send(pick)).data;
-    return { source: cfg.projectId, projectId, selection, expectedMode };
-  };
-  const data = await choose();
-  assert.match((await first.send({ ...source, data })).error, /already has an Orbit service/);
-  assert.deepEqual((await first.send(source)).data, []);
-  const pending = await choose();
-  await post({ session: null });
-  await post({ offer: true });
-  await post({ code: (await first.send()).link.code });
-  const fresh = (await first.send()).link.binding;
-  assert.ok((await first.send({ ...source, data: pending })).locked);
-  assert.match((await first.send({ ...source, binding: fresh, data: pending })).error, /expired/);
-  await manage({ activate: true });
-  assert.equal((await other.send()).link.binding, binding);
-});
-
-async function sandboxedPanel(t, client, post) {
+async function sandboxedPanel(t, client) {
   const view = await client.readResource({ uri: 'ui://orbit/workbench.html' });
   const browser = await launch('auto');
   t.after(() => browser.close());
@@ -403,7 +381,6 @@ async function sandboxedPanel(t, client, post) {
     }),
   );
   await page.goto('http://127.0.0.1/host');
-  await post({ session: 'console', remember: true });
   await page.evaluate((html) => {
     window.addEventListener('message', async ({ data, source }) => {
       if (data.jsonrpc !== '2.0' || !data.id) return;
@@ -424,13 +401,10 @@ test(
   'sandboxed panel copies the same MCP URL directly before and after switching folders',
   { skip: process.env.ORBIT_BROWSER_TEST !== '1' },
   async (t) => {
-    const { client, post, folder, service } = await host(t, { pickFolder: async () => target });
+    const { client, folder, service } = await host(t, { pickFolder: async () => target });
     const target = path.join(folder, 'destination');
     fs.mkdirSync(target);
-    const { frame, errors } = await sandboxedPanel(t, client, post);
-    await post({ offer: true });
-    const code = await frame.locator('.pair-code').innerText();
-    assert.ok((await post({ code })).linked);
+    const { frame, errors } = await sandboxedPanel(t, client);
     const check = async () => {
       await frame.getByRole('button', { name: 'Connections', exact: true }).click();
       const row = frame.locator('.endpoint');
@@ -464,11 +438,47 @@ test(
 );
 
 test(
-  'sandboxed Antigravity App: pair, review, deny, approve, confirm global permissions and revoke at 360px',
+  'opening a conversation panel follows its workspace; a pending review requires confirmation',
+  { skip: process.env.ORBIT_BROWSER_TEST !== '1' },
+  async (t) => {
+    const { client, folder, service, context, root } = await host(t);
+    const target = path.join(folder, 'other project');
+    fs.mkdirSync(target);
+    context.roots = [target];
+    const { page, frame, button, errors } = await sandboxedPanel(t, client);
+    await frame.locator('#project').getByText('other project', { exact: true }).waitFor();
+    assert.equal(service.auth.w.cfg.root, target);
+    assert.ok(await frame.locator('body').evaluate((b) => b.scrollWidth <= innerWidth));
+    const review = service.auth.w.propose({
+      title: 'draft',
+      operations: [{ kind: 'create', path: 'file', text: 'draft' }],
+    });
+    context.roots = [root];
+    const reopen = () => page.locator('iframe').evaluate((el) => (el.srcdoc = el.srcdoc));
+    await reopen();
+    const dialog = frame.locator('dialog');
+    await dialog.getByText(root, { exact: true }).waitFor();
+    await dialog.getByText('Switch to this conversation’s workspace?').waitFor();
+    await dialog.getByText(/Pending reviews/).waitFor();
+    assert.ok(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth));
+    await button('Cancel').click();
+    assert.equal(service.auth.w.cfg.root, target);
+    assert.equal((await service.auth.w.review(review.id)).status, 'pending');
+    await reopen();
+    await dialog.getByText(root, { exact: true }).waitFor();
+    await dialog.locator('button.primary').click();
+    await frame.locator('#project').getByText('project', { exact: true }).waitFor();
+    assert.equal(service.auth.w.cfg.root, root);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'sandboxed Antigravity App: auto-connect, review, deny, approve, confirm global permissions and reconnect at 360px',
   { skip: process.env.ORBIT_BROWSER_TEST !== '1' },
   async (t) => {
     let picks = 0;
-    const { w, cfg, root, service, client, post, folder, storage } = await host(t, {
+    const { w, cfg, root, service, client, folder, storage } = await host(t, {
       pickFolder: async () => (++picks === 1 ? null : target),
     });
     const target = path.join(folder, 'another local workspace');
@@ -477,7 +487,7 @@ test(
       configure({ root: target, adminPort: await port(), mcpPort: await port() }, storage),
     );
     t.after(() => next.close());
-    const { browser, page, frame, button, wire, errors } = await sandboxedPanel(t, client, post);
+    const { browser, page, frame, button, wire, errors } = await sandboxedPanel(t, client);
     const locale = (locale) =>
       page.evaluate(
         (locale) =>
@@ -490,11 +500,10 @@ test(
         locale,
       );
     try {
-      await frame.getByText('Browser QA').waitFor();
-      await locale('zh-CN');
-      await frame.getByText('浏览器测试').waitFor();
-      await frame.locator('#gate [aria-haspopup=menu]').click();
-      await frame.getByRole('menuitemradio', { name: /极速模式/ }).click();
+      await frame.locator('[data-tab=home]').waitFor();
+      assert.equal(await frame.locator('.pair-code').count(), 0);
+      await page.locator('iframe').evaluate((el) => (el.srcdoc = el.srcdoc));
+      await frame.locator('[data-tab=home]').waitFor();
       assert.equal(w.permissions.resolve().mode, 'review');
       const denied = w.run({ command: 'node --version', timeoutSec: 30 }, 'console', {
         expectedMode: 'review',
@@ -507,12 +516,11 @@ test(
       admin.setDefaultTimeout(5000);
       await admin.goto(cfg.admin + '/#' + service.key);
       await admin.getByRole('button', { name: '连接客户端', exact: true }).click();
-      await admin.getByRole('button', { name: '授权插件控制台' }).click();
-      const code = await frame.locator('.pair-code').innerText();
-      assert.match(code, /^\d{8}$/);
-      await admin.locator('dialog input').fill(code);
-      await admin.locator('dialog').getByRole('button', { name: '授权插件控制台' }).click();
-      await admin.getByText('插件控制台已授权').waitFor();
+      assert.equal(await admin.getByRole('button', { name: '授权插件控制台' }).count(), 0);
+      await admin.getByRole('button', { name: '向模型共享状态摘要' }).waitFor();
+      await frame.getByRole('button', { name: 'Settings', exact: true }).click();
+      await frame.getByLabel('Language').selectOption('zh-CN');
+      await frame.locator('[data-tab=home]').click();
       await frame.getByText('private change', { exact: true }).waitFor();
       assert.equal(await frame.locator('[data-tab]').count(), 6);
       assert.equal(await frame.locator('body').evaluate((b) => b.scrollWidth <= innerWidth), true);
@@ -548,17 +556,17 @@ test(
         .waitFor();
       assert.ok(await frame.locator('dialog').evaluate((d) => d.scrollWidth <= d.clientWidth));
       await button('取消').click();
-      assert.equal(load(path.join(storage, 'panel.json')).projectId, cfg.projectId);
+      assert.equal(service.auth.w.cfg.projectId, cfg.projectId);
       assert.ok(!fs.existsSync(path.join(next.cfg.state, 'panel.json')));
       await button('切换工作区').click();
       await picker.click();
-      await button('授权并切换').click();
+      await button('打开工作区').click();
       await frame.locator('#project').getByText('another local workspace', { exact: true }).waitFor();
       assert.equal(await button('核对').count(), 0);
       assert.equal(service.startup.tickets.size, 0);
       await button('切换工作区').click();
       await frame.locator('.workspace-choice').click();
-      await button('授权并切换').click();
+      await button('打开工作区').click();
       await frame.locator('#project').getByText(path.basename(root), { exact: true }).waitFor();
       const turbo = async () => {
         await frame.locator('#permissions>button').click();
@@ -587,10 +595,10 @@ test(
       assert.doesNotMatch(settings.replace('Language\n中文\nEnglish', ''), /\p{Script=Han}/u);
       await frame.locator('[data-tab=home]').click();
       await button('Connections').click();
-      await button('Disconnect plugin').click();
-      await frame.locator('dialog').getByRole('button', { name: 'Disconnect plugin' }).click();
-      await frame.locator('#gate').waitFor();
-      assert.equal(await frame.locator('[data-tab]').count(), 0);
+      await button('Revoke all').click();
+      await frame.locator('dialog').getByRole('button', { name: 'Confirm' }).click();
+      await frame.locator('[data-tab=home]').click();
+      await frame.locator('#project').getByText(path.basename(root), { exact: true }).waitFor();
       for (const text of [service.key, 'private change', 'node --version', 'proposed.txt', root, target])
         assert.ok(!wire.join('').includes(text), text);
       assert.deepEqual(errors, []);
@@ -602,3 +610,19 @@ test(
     }
   },
 );
+
+test('PanelAccess and GrantCache tolerate already-removed state files during cleanup', async (t) => {
+  const { w, cfg } = await fixture(t);
+  const { PanelAccess } = await import('../src/integrations/panel-access.mjs');
+  const { GrantCache } = await import('../src/transport/grants.mjs');
+  const panel = new PanelAccess(w);
+  panel.publish();
+  panel.setSummary('console');
+  fs.unlinkSync(panel.bridge);
+  fs.unlinkSync(panel.file);
+  assert.doesNotThrow(() => panel.close());
+  assert.equal(panel.bridgeKey, undefined);
+  assert.equal(panel.summaryKey, null);
+  const cache = new GrantCache(cfg);
+  assert.doesNotThrow(() => cache.clear());
+});

@@ -1,11 +1,8 @@
 import {
-  modal,
   t,
   el,
-  button,
-  stack,
   flex,
-  field,
+  button,
   hint,
   explain,
   row,
@@ -14,7 +11,6 @@ import {
   controlGroup,
   section,
   modes,
-  time,
   dateTime,
 } from '../shared.js';
 import { connection } from './startup.js';
@@ -38,7 +34,7 @@ function oauthSwitch(ctx) {
   return row(explain(t('oauthLogin'), t('oauthLoginHint')), '', toggle);
 }
 export function connect(ctx) {
-  const { api, refresh, dialog, copy, close, confirm: confirmAction, platform, error } = ctx;
+  const { api, refresh, dialog, copy, close, confirm: confirmAction, platform } = ctx;
   const auth = async (mode) => {
     const data = await api('auth/' + mode, {});
     dialog(
@@ -53,50 +49,10 @@ export function connect(ctx) {
     );
     await refresh();
   };
-  const panelEnabled =
-    ctx.data.panel || ctx.data.panelRemembered || ctx.data.panelControl || ctx.data.panelPairing;
-  const panel = async () => {
-    const change = async () => {
-      await api('panel', { session: panelEnabled ? null : ctx.session });
-      close();
-      await refresh(true);
-    };
-    if (!panelEnabled) return change();
-    confirmAction(t('panelDisable'), t('panelDisconnectWarning'), change, {
-      subject: ctx.data.root,
-      action: t('panelDisable'),
-      danger: true,
-    });
-  };
-  const authorizePanel = async () => {
-    const { until } = await api('panel', { offer: true });
-    const code = el('input');
-    code.inputMode = 'numeric';
-    code.autocomplete = 'off';
-    code.maxLength = 8;
-    const abort = () => api('panel', { cancel: true }).then(() => refresh(true));
-    const cleanup = () => void abort().catch(error);
-    const accept = button(
-      t('panelAuthorize'),
-      async () => {
-        const result = await api('panel', { code: code.value.trim() });
-        if (!result.linked) throw Error(t('panelWrongCode'));
-        modal.removeEventListener('close', cleanup);
-        close();
-        await refresh(true);
-      },
-      'primary',
-    );
-    dialog(
-      t('panelAuthorize'),
-      el('strong', '', ctx.data.root),
-      hint(t('panelRisk')),
-      field(t('panelEnter'), code),
-      hint(t('expires') + time(until)),
-      flex(accept, button(t('cancel'), close)),
-    );
-    modal.addEventListener('close', cleanup, { once: true });
-    code.focus();
+  const sharing = ctx.data.panel || ctx.data.panelRemembered;
+  const toggleSummary = async () => {
+    await api('panel', { session: sharing ? null : ctx.session });
+    await refresh(true);
   };
   const revoke = () =>
     confirmAction(
@@ -138,18 +94,15 @@ export function connect(ctx) {
                 [el('small', 'warn', t('startup.loopback')), flex(pair)],
                 pill(t('needsHttps')),
               )),
-      row(
-        explain('Orbit · Antigravity', t('panelPrivacy')),
-        stack(
-          ctx.data.panelControl && hint(t('panelLinked')),
+      !platform.embedded &&
+        !ctx.data.stdio &&
+        row(
+          explain('Orbit · Antigravity', t('panelPrivacy')),
           ctx.data.panel
             ? hint(t('readOnlyPanel') + ' · ' + t.session(ctx.data.panel))
             : ctx.data.panelRemembered && hint(t('panelRemembered')),
+          button(t(sharing ? 'panelDisable' : 'panelEnable'), toggleSummary, 'outline'),
         ),
-        !platform.embedded && button(t('panelAuthorize'), authorizePanel, 'outline'),
-        !platform.embedded && !panelEnabled && button(t('panelEnable'), panel, 'outline'),
-        panelEnabled && button(t('panelDisable'), panel, 'outline danger'),
-      ),
     ),
     controlGroup(
       'settings',
