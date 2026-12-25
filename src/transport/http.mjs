@@ -187,6 +187,7 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
       oauthEnabled: !stdio && oauthEnabled(auth.cfg),
       panel: spaces.panel.session,
       panelRemembered: spaces.panel.remembered(),
+      ...(req.panelView && { panelLaunch: spaces.panel.launchId }),
       locale,
       startup: startup?.state(auth.w.cfg),
       connection: startup && auth.status(),
@@ -226,7 +227,9 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
       'Invalid startup settings',
     );
     if (req.body?.mode === 'antigravity') spaces.panel.activate();
-    res.json(fields.length ? await startup.launch(req.body.mode) : await startup.open());
+    const result = fields.length ? await startup.launch(req.body.mode) : await startup.open();
+    if (req.body?.mode === 'antigravity') spaces.panel.requestFollow();
+    res.json(result);
   });
   app.post('/api/preferences', (req, res) => {
     saveLocale(auth.cfg.storage, req.body?.locale);
@@ -322,7 +325,17 @@ export async function serve(
   w,
   stdio = false,
   onStop,
-  { oneClick = false, openApp, openBrowser, publish, pickFolder, launchApp = false, workspace } = {},
+  {
+    oneClick = false,
+    openApp,
+    openBrowser,
+    publish,
+    pickFolder,
+    launchApp = false,
+    workspace,
+    detectWorkspace,
+    initialFollow = false,
+  } = {},
 ) {
   const key = token();
   const link = path.join(w.cfg.storage, `console-${w.cfg.adminPort}.txt`);
@@ -394,9 +407,20 @@ export async function serve(
         }
       };
     }
+    let initial = workspace;
+    if (!initial && detectWorkspace && startup) {
+      try {
+        const detected = await detectWorkspace;
+        if (detected?.root && detected.root !== w.cfg.root) initial = workspaceFolder(w.cfg, detected.root);
+      } catch {
+        // Ignore unavailable or invalid detected workspace and stay on the default folder.
+      }
+    }
     auth = new Provider(w.cfg, w, startup?.options.reconnect, resource);
-    spaces = new Workspaces(auth, new PanelAccess(w, pickFolder), startup);
-    if (workspace && startup) await spaces.open(workspace, w.permissions.resolve().mode);
+    spaces = new Workspaces(auth, new PanelAccess(w, pickFolder), startup, {
+      initialFollow: initialFollow && !initial,
+    });
+    if (initial && startup) await spaces.open(initial, w.permissions.resolve().mode);
     adminApp(admin, key, auth, stdio, spaces, onStop || close, startup, funnel);
     if (!stdio) {
       rpcApp(rpc, auth);
@@ -404,7 +428,10 @@ export async function serve(
     }
     if (startup) {
       spaces.panel.publish();
-      if (launchApp) spaces.panel.activate();
+      if (launchApp) {
+        spaces.panel.activate();
+        appLaunch?.finally(() => spaces.panel.requestFollow());
+      }
     }
     atomic(link, url);
     return { key, auth, close, startup, funnel, appLaunch };

@@ -7,7 +7,8 @@ let nextId = 0,
   lastIssue;
 let panelLink, transmit, refreshConsole, clearConsole, syncing, initialized;
 let follow = true,
-  queued = false;
+  queued = false,
+  seenLaunch;
 const pendingCalls = new Map();
 const post = (method, params, id) => parent.postMessage({ jsonrpc: '2.0', method, params, id }, '*');
 function call(name, args, timeout = 7000) {
@@ -52,8 +53,31 @@ function disconnect(issue = 'panelOffline') {
   gate.hidden = false;
   if (lastIssue === issue) return;
   lastIssue = issue;
+  const brand = el('div', 'gate-brand');
+  brand.setAttribute('role', 'img');
+  brand.setAttribute('aria-label', 'Orbit');
+  const mark = shell.querySelector('.brand img')?.cloneNode(true);
+  const word = shell.querySelector('.brand svg')?.cloneNode(true);
+  if (mark instanceof HTMLImageElement) {
+    mark.removeAttribute('width');
+    mark.removeAttribute('height');
+    brand.append(mark);
+  }
+  if (word) brand.append(word);
+  if (!brand.childElementCount) brand.append(el('strong', '', 'Orbit'));
+  const connecting = issue === 'connecting';
   gate.replaceChildren(
-    stack(flex(el('h2', '', 'Orbit · Antigravity'), tool('refresh', t('refresh'), reopen)), hint(t(issue))),
+    el(
+      'section',
+      'gate-hero',
+      brand,
+      el('p', connecting ? 'gate-message hint' : 'gate-message', t(issue)),
+      el(
+        'div',
+        'gate-actions',
+        button(t('refresh'), reopen, connecting ? 'outline' : 'primary', 'refresh'),
+      ),
+    ),
   );
 }
 const platform = {
@@ -142,6 +166,15 @@ async function sync() {
     }
     await refreshConsole();
     if (!panelLink || !ctx.data) return;
+    const launch = ctx.data.panelLaunch;
+    if (launch) {
+      if (opened || !seenLaunch) seenLaunch = launch;
+      else if (seenLaunch !== launch && !modal.open) {
+        seenLaunch = launch;
+        follow = true;
+        queued = true;
+      }
+    }
     gate.hidden = true;
     lastIssue = undefined;
     shell.hidden = false;
@@ -186,10 +219,10 @@ window.addEventListener('message', (event) => {
     sync();
     let last = Date.now();
     setInterval(() => {
-      if (Date.now() - last < (panelLink ? 2300 : 950)) return;
+      if (Date.now() - last < (panelLink ? 1200 : 750)) return;
       last = Date.now();
       sync();
-    }, 500);
+    }, 400);
     document.addEventListener('visibilitychange', reopen);
     window.addEventListener('focus', reopen);
   }

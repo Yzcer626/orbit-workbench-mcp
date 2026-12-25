@@ -11,6 +11,7 @@ import { buildMcp } from './transport/mcp.mjs';
 import { profile, setup, prepareProfile, geminiConfig, diagnostics } from './startup/system.mjs';
 import { openBrowser, pinnedProfile, runningProfile } from './startup/startup.mjs';
 import { preparePanel } from './integrations/panel.mjs';
+import { detectAntigravityWorkspace } from './integrations/panel-context.mjs';
 import { startTray } from './integrations/tray.mjs';
 import { connectFunnel } from './transport/funnel.mjs';
 import { ensure, errorText, pause } from './common.mjs';
@@ -173,6 +174,9 @@ async function main() {
       notify: (key) => console.log('Orbit:', t(key)),
       warn: (message) => console.warn('Orbit:', t.message(message)),
     });
+  const autoWorkspace =
+    mode === 'antigravity' && !pinned?.workspace && !target && !values.config && filename === geminiConfig;
+  const detectWorkspace = autoWorkspace ? detectAntigravityWorkspace(cfg.storage) : undefined;
   const w = new Workbench(cfg);
   let service;
   try {
@@ -180,6 +184,8 @@ async function main() {
       oneClick,
       publish: oneClick ? publish : undefined,
       workspace: pinned?.workspace,
+      detectWorkspace,
+      initialFollow: autoWorkspace,
       launchApp: mode === 'antigravity',
     });
     cfg = w.cfg;

@@ -22,15 +22,20 @@ function unlinkOwned(file, key) {
 // The local App bridge follows the service, not a tab. Its loopback key rotates
 // on every folder change. Public tool summaries use a separate opt-in key.
 export class PanelAccess {
-  constructor(w, picker = pickFolder, service = uid()) {
+  constructor(w, picker = pickFolder, service = uid(), launchId = token()) {
     this.pickFolder = picker;
     this.choices = new Map();
     this.w = w;
     this.service = service;
+    this.launchId = launchId;
     this.bridge = path.join(w.cfg.storage, `panel-${w.cfg.adminPort}.json`);
     this.file = path.join(w.cfg.state, 'panel.json');
     this.selector = path.join(w.cfg.storage, 'panel.json');
     this.consent = path.join(w.cfg.state, 'panel-consent.json');
+  }
+  requestFollow() {
+    this.launchId = token();
+    return this.launchId;
   }
   publish() {
     const { projectId, adminPort: port } = this.w.cfg;
@@ -118,14 +123,14 @@ export class PanelAccess {
     spaces.ensureIdle();
     const mode = this.w.permissions.evaluate().mode;
     spaces.auth.prune();
+    const initial = spaces.initialFollow && this.w.cfg.projectId === spaces.auth.cfg.projectId;
     const needsReview = () =>
-      folder.overlapsOrbit ||
-      (mode !== 'review' && spaces.auth.status().authorized > 0) ||
       [...this.w.reviews.values()].some((r) => r.status === 'pending') ||
       this.w.history.pending.size ||
       (spaces.auth.pairing?.expiresAt ?? 0) * 1000 > Date.now() ||
       spaces.auth.sessions.size ||
-      spaces.auth.codes.size;
+      spaces.auth.codes.size ||
+      (!initial && (folder.overlapsOrbit || (mode !== 'review' && spaces.auth.status().authorized > 0)));
     if (needsReview()) return { choice: this.choice(req, folder, mode) };
     return spaces.open(folder, mode, () => {
       ensure(this.authorized(req) && !needsReview(), 'Workspace root changed');
@@ -184,7 +189,7 @@ export class PanelAccess {
     return spaces.open(folder, expectedMode, () => ensure(this.authorized(req), expired));
   }
   changeWorkspace(next) {
-    const target = new PanelAccess(next, this.pickFolder, this.service);
+    const target = new PanelAccess(next, this.pickFolder, this.service, this.launchId);
     this.clearPicker();
     this.choices.clear();
     this.setSummary(null);

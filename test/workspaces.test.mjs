@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { fixture } from './fixture.mjs';
+import { fixture, port } from './fixture.mjs';
 import { base } from '../src/startup/config.mjs';
 import { Workbench } from '../src/workbench.mjs';
 import { serve } from '../src/transport/http.mjs';
@@ -172,6 +172,52 @@ test('public MCP issuer, OAuth settings and service profile survive a workspace 
   t.after(() => reopened.close());
   assert.equal(reopened.auth.resource.href, first.endpoint);
   assert.equal(reopened.auth.w.cfg.root, next.root);
+});
+
+test('workspace history persists across restarts, seeds existing profiles and skips removed folders', async (t) => {
+  const { cfg, service, input, next, folder, request, storage } = await pair(t);
+  const third = path.join(folder, 'third workspace');
+  const fourth = path.join(folder, 'fourth workspace');
+  fs.mkdirSync(third);
+  fs.mkdirSync(fourth);
+  const thirdChoice = await (await request('workspaces/pick', { root: third })).json();
+  assert.ok((await request('workspaces', input)).ok);
+  assert.ok(
+    (
+      await request('workspaces', {
+        ...thirdChoice,
+        source: next.projectId,
+        expectedMode: 'review',
+      })
+    ).ok,
+  );
+  // Also seed a saved profile on disk to verify discovery after restart.
+  fs.mkdirSync(path.join(storage, 'profiles'), { recursive: true });
+  save(path.join(storage, 'profiles', 'seeded.json'), { root: fourth });
+  await service.close();
+
+  const adminPort = await port();
+  const mcpPort = await port();
+  const nextCfg = { ...cfg, adminPort, mcpPort, admin: `http://127.0.0.1:${adminPort}` };
+  const restarted = await serve(new Workbench(nextCfg), false, undefined, { oneClick: true });
+  t.after(() => restarted.close());
+  const list = async () =>
+    (
+      await fetch(nextCfg.admin + '/api/workspaces', {
+        headers: { 'x-orbit-admin': restarted.key },
+      })
+    ).json();
+  const history = await list();
+  assert.deepEqual(
+    history.map((item) => item.root),
+    [thirdChoice.root, next.root, fs.realpathSync.native(fourth)],
+  );
+  // Deleting a folder removes it cleanly from the list without error.
+  fs.rmSync(fourth, { recursive: true, force: true });
+  assert.deepEqual(
+    (await list()).map((item) => item.root),
+    [thirdChoice.root, next.root],
+  );
 });
 
 test(

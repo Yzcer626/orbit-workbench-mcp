@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { base, projectLocation } from '../startup/config.mjs';
 import { Workbench } from '../workbench.mjs';
-import { ensure, inside, lockWorkspace, trimmedEnv } from '../common.mjs';
+import { ensure, inside, load, lockWorkspace, save, trimmedEnv } from '../common.mjs';
 import { translator } from '../../shared/i18n/index.js';
 
 // Run the picker on the local desktop, not in the sandboxed App. No
@@ -75,17 +75,81 @@ export function workspaceFolder(cfg, folder) {
   }
 }
 
+const maxRecent = 20;
+
 // The listener, Funnel, OAuth issuer and credentials belong to the service.
 // Only project state and the filesystem lock follow a confirmed folder change.
 export class Workspaces {
-  constructor(auth, panel, startup) {
+  constructor(auth, panel, startup, { initialFollow = false } = {}) {
     this.auth = auth;
     this.panel = panel;
     this.startup = startup;
+    this.initialFollow = initialFollow;
+    this.file = path.join(auth.cfg.storage, 'workspaces.json');
     this.visited = new Map();
+    this.loadHistory();
+    this.remember(auth.w.cfg);
+  }
+  loadHistory() {
+    const candidates = [];
+    const saved = load(this.file, []);
+    if (Array.isArray(saved)) {
+      for (const entry of saved) {
+        if (typeof entry === 'string') candidates.push(entry);
+        else if (typeof entry?.root === 'string') candidates.push(entry.root);
+      }
+    }
+    const profilesDir = path.join(this.auth.cfg.storage, 'profiles');
+    try {
+      if (fs.existsSync(profilesDir)) {
+        for (const name of fs.readdirSync(profilesDir)) {
+          if (!name.endsWith('.json')) continue;
+          const profile = load(path.join(profilesDir, name), null);
+          if (typeof profile?.root === 'string') candidates.push(profile.root);
+        }
+      }
+    } catch {
+      // Ignore unreadable profile directory when seeding workspace history.
+    }
+    for (const root of candidates) {
+      if (this.visited.size >= maxRecent) break;
+      try {
+        const location = projectLocation(root, this.auth.cfg.storage, this.auth.cfg.filename);
+        if (!this.visited.has(location.projectId))
+          this.visited.set(location.projectId, workspaceChoice(location));
+      } catch {
+        // Skip deleted, moved or disallowed folders from persisted history.
+      }
+    }
+  }
+  remember(cfg) {
+    const choice = workspaceChoice(cfg);
+    const ordered = [[choice.projectId, choice]];
+    for (const [id, item] of this.visited) {
+      if (id !== choice.projectId && ordered.length < maxRecent) ordered.push([id, item]);
+    }
+    this.visited = new Map(ordered);
+    try {
+      save(
+        this.file,
+        ordered.map(([, item]) => item.root),
+      );
+    } catch {
+      // History persistence is best-effort and must not block workspace operations.
+    }
   }
   list() {
-    return [...this.visited.values()].filter(({ projectId }) => projectId !== this.auth.w.cfg.projectId);
+    const items = [];
+    for (const [id, item] of this.visited) {
+      if (id === this.auth.w.cfg.projectId) continue;
+      try {
+        const location = projectLocation(item.root, this.auth.cfg.storage, this.auth.cfg.filename);
+        if (location.projectId === id) items.push(workspaceChoice(location));
+      } catch {
+        // Skip folders that were removed, moved or became inaccessible.
+      }
+    }
+    return items;
   }
   ensureIdle() {
     const current = this.auth.w;
@@ -131,7 +195,9 @@ export class Workspaces {
     }
     const oldLock = this.lock;
     this.lock = lock;
-    this.visited.set(previous.cfg.projectId, workspaceChoice(previous.cfg));
+    this.initialFollow = false;
+    this.remember(previous.cfg);
+    this.remember(next.cfg);
     startup.tickets.clear();
     auth.changeWorkspace(next);
     try {

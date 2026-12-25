@@ -61,35 +61,95 @@ export async function conversationWorkspace(id, database, storage) {
   return unknown;
 }
 
+// Resolve a home-screen project picker name to its local folder only when it
+// matches one unique directory across Orbit history and Antigravity's index.
+export async function projectWorkspace(name, database, storage) {
+  if (typeof name !== 'string' || !name.trim() || /[\\/]/.test(name)) return unknown;
+  const target = process.platform === 'win32' ? name.toLowerCase() : name;
+  const matches = new Map();
+  const consider = (dir) => {
+    try {
+      const value = folder(dir, storage);
+      const baseName = path.basename(value.root);
+      if ((process.platform === 'win32' ? baseName.toLowerCase() : baseName) === target)
+        matches.set(value.projectId, value);
+    } catch {
+      // Ignore deleted or inaccessible folders.
+    }
+  };
+  const saved = load(path.join(storage, 'workspaces.json'), []);
+  if (Array.isArray(saved)) {
+    for (const entry of saved) {
+      if (typeof entry === 'string') consider(entry);
+      else if (typeof entry?.root === 'string') consider(entry.root);
+    }
+  }
+  try {
+    const profilesDir = path.join(storage, 'profiles');
+    if (fs.existsSync(profilesDir)) {
+      for (const file of fs.readdirSync(profilesDir)) {
+        if (!file.endsWith('.json')) continue;
+        const profile = load(path.join(profilesDir, file), null);
+        if (typeof profile?.root === 'string') consider(profile.root);
+      }
+    }
+  } catch {}
+  try {
+    if (fs.existsSync(database)) {
+      const { DatabaseSync } = await import('node:sqlite');
+      const db = new DatabaseSync(database, { readOnly: true });
+      try {
+        db.exec('PRAGMA trusted_schema=OFF');
+        const rows = db
+          .prepare('SELECT DISTINCT workspace_uris FROM conversation_summaries WHERE workspace_uris != ?')
+          .all('');
+        for (const row of rows) {
+          try {
+            const value = singleRoot(JSON.parse(row.workspace_uris), storage);
+            if (value.root) consider(value.root);
+          } catch {}
+        }
+      } finally {
+        db.close();
+      }
+    }
+  } catch {
+    // The local index can be busy or unavailable on older App versions.
+  }
+  return matches.size === 1 ? [...matches.values()][0] : unknown;
+}
+
+export async function detectAntigravityWorkspace(storage = home) {
+  if (!installed()) return null;
+  try {
+    const { stdout } = await promisify(execFile)(
+      path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-File',
+        path.join(base, 'platform/windows/antigravity.ps1'),
+        '-PanelContext',
+      ],
+      { cwd: base, env: trimmedEnv(), windowsHide: true, timeout: 6000, maxBuffer: 1024 },
+    );
+    const id = stdout.trim();
+    const database = path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');
+    if (id === 'global') return {};
+    if (id === 'ambiguous') return unknown;
+    if (id.startsWith('project:')) return projectWorkspace(id.slice('project:'.length), database, storage);
+    if (uuid.test(id)) return conversationWorkspace(id, database, storage);
+  } catch {
+    // When desktop integration is unavailable, fall back to host-reported roots or default workspace.
+  }
+  return null;
+}
+
 export async function panelContext(host) {
   // Prefer the foreground conversation over process-wide MCP roots, which
   // may describe a different project in a long-lived Antigravity process.
-  if (installed()) {
-    try {
-      const { stdout } = await promisify(execFile)(
-        path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-File',
-          path.join(base, 'platform/windows/antigravity.ps1'),
-          '-PanelContext',
-        ],
-        { cwd: base, env: trimmedEnv(), windowsHide: true, timeout: 6000, maxBuffer: 1024 },
-      );
-      const id = stdout.trim();
-      if (id === 'global') return {};
-      if (id === 'ambiguous') return unknown;
-      if (uuid.test(id))
-        return conversationWorkspace(
-          id,
-          path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db'),
-          home,
-        );
-    } catch {
-      // When desktop integration is unavailable, use only roots reported by the host.
-    }
-  }
+  const desktop = await detectAntigravityWorkspace(home);
+  if (desktop) return desktop;
   if (host.getClientCapabilities()?.roots) {
     try {
       const { roots } = await host.listRoots({}, { timeout: 2500 });

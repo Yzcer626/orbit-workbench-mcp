@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { conversationWorkspace } from '../src/integrations/panel-context.mjs';
+import { conversationWorkspace, projectWorkspace } from '../src/integrations/panel-context.mjs';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -625,4 +625,68 @@ test('PanelAccess and GrantCache tolerate already-removed state files during cle
   assert.equal(panel.summaryKey, null);
   const cache = new GrantCache(cfg);
   assert.doesNotThrow(() => cache.clear());
+});
+
+test('warm Antigravity launch rotates panelLaunch so an already-open panel re-follows workspace', async (t) => {
+  const { service, post, view } = await host(t, {
+    oneClick: true,
+    openApp: () => ({ status: 'reused', panel: 'reused' }),
+  });
+  const tab = await view();
+  const { link } = await tab.open();
+  const before = (await tab.send({ ...link, path: 'state' })).data.panelLaunch;
+  assert.equal(typeof before, 'string');
+  assert.ok(before.length > 10);
+  await post({ mode: 'antigravity' }, 'launch');
+  const after = (await tab.send({ ...link, path: 'state' })).data.panelLaunch;
+  assert.equal(typeof after, 'string');
+  assert.notEqual(after, before);
+  await service.close();
+});
+
+test('home-screen project picker resolves a unique workspace and refuses ambiguous names', async (t) => {
+  const { folder, storage } = await fixture(t);
+  const uniqueDir = path.join(folder, 'orbit-unique');
+  const dupA = path.join(folder, 'a', 'shared-name');
+  const dupB = path.join(folder, 'b', 'shared-name');
+  fs.mkdirSync(uniqueDir, { recursive: true });
+  fs.mkdirSync(dupA, { recursive: true });
+  fs.mkdirSync(dupB, { recursive: true });
+  save(path.join(storage, 'workspaces.json'), [uniqueDir, dupA, dupB]);
+  const missingDb = path.join(storage, 'none.db');
+  const found = await projectWorkspace('orbit-unique', missingDb, storage);
+  assert.equal(found.root, fs.realpathSync.native(uniqueDir));
+  assert.deepEqual(await projectWorkspace('shared-name', missingDb, storage), {
+    issue: 'panelUnknownWorkspace',
+  });
+  assert.deepEqual(await projectWorkspace('nonexistent', missingDb, storage), {
+    issue: 'panelUnknownWorkspace',
+  });
+});
+
+test('initial startup adopts detected Antigravity workspace without prompting; subsequent switches still confirm', async (t) => {
+  const { w, folder, service, view, context } = await host(t, {
+    oneClick: true,
+    initialFollow: true,
+  });
+  const firstTarget = path.join(folder, 'initial-project');
+  const secondTarget = path.join(folder, 'next-project');
+  fs.mkdirSync(firstTarget);
+  fs.mkdirSync(secondTarget);
+  service.auth.localToken();
+  w.permissions.update({ mode: 'turbo' });
+
+  // First connect on a fresh default startup binds directly without confirmation.
+  context.roots = [firstTarget];
+  const tab = await view();
+  const initial = await tab.open();
+  assert.equal(initial.choice, undefined);
+  assert.equal(initial.switched, true);
+  assert.equal(service.auth.w.cfg.root, fs.realpathSync.native(firstTarget));
+
+  // Subsequent workspace switches in turbo mode still ask for confirmation.
+  context.roots = [secondTarget];
+  const next = await tab.open();
+  assert.equal(next.choice.root, fs.realpathSync.native(secondTarget));
+  assert.equal(service.auth.w.cfg.root, fs.realpathSync.native(firstTarget));
 });
