@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="ui/assets/orbit.svg" width="84" height="84" alt="" />
+  <img src="ui/assets/orbit.svg" width="84" height="84" alt="Orbit Workbench MCP" />
 </p>
 <h1 align="center">Orbit Workbench MCP</h1>
 <p align="center">
-  <strong>让 Gemini 网页版提议修改，由你在本机审查代码。</strong>
+  <strong>让 Gemini 等支持 MCP 的网页 AI 直接修改本机代码，并由你在本地审查每一处变更。</strong>
 </p>
 <p align="center">
   <strong>简体中文</strong> · <a href="README.en.md" lang="en">English</a>
@@ -17,11 +17,17 @@
   <a href="#快速启动">快速启动</a> · <a href="#连接-gemini">连接 Gemini</a> · <a href="#全局权限">全局权限</a> · <a href="#开发与测试">开发与测试</a>
 </p>
 
-Orbit 是运行在本机的 MCP 服务。Gemini 或其他 MCP 客户端可以读代码、提议多文件修改、运行测试、检查本地网页。**默认由你在本机控制台审批**，可以拒绝请求，也可以从检查点恢复文件。
+Orbit Workbench MCP 是运行在本机的 **Model Context Protocol (MCP) 服务器**与 AI 编程工作台，**让 Gemini 网页版等支持 MCP 的网页 AI 直接读写并修改你的本机代码仓库**。无需反复复制粘贴，网页 AI 即可读取项目、提议多文件 Diff 修改、运行终端与 Git 命令，并通过 Playwright 检查本地页面；**默认由你在本机控制台逐项审批**，随时拒绝请求或从检查点一键恢复文件。
 
 ## 快速启动
 
-下载并解压项目，安装 **Node.js 22.18+（含 npm）**。选择打开位置，在 Windows 上双击对应脚本，或在仓库根目录运行等价命令。
+前置要求：**Node.js 22.18+（含 npm）**。克隆仓库（或下载并解压项目），在仓库根目录运行启动命令，或在 Windows 上直接双击对应脚本：
+
+```bash
+git clone https://github.com/Yzcer626/orbit-workbench-mcp.git
+cd orbit-workbench-mcp
+npm run browser
+```
 
 - **系统浏览器** · 打开网页控制台和 Gemini。<br />
   `Orbit-Browser.cmd` 或 `npm run browser`

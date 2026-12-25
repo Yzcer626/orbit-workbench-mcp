@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="ui/assets/orbit.svg" width="84" height="84" alt="" />
+  <img src="ui/assets/orbit.svg" width="84" height="84" alt="Orbit Workbench MCP" />
 </p>
 <h1 align="center">Orbit Workbench MCP</h1>
 <p align="center">
-  <strong>Work on local projects with Gemini Web. Review each change on your own machine.</strong>
+  <strong>Let Gemini and any MCP-enabled web AI directly edit your local code—with every change reviewed on your machine.</strong>
 </p>
 <p align="center">
   <a href="README.md" lang="zh-CN">简体中文</a> · <strong>English</strong>
@@ -17,11 +17,17 @@
   <a href="#quick-start">Quick start</a> · <a href="#connect-gemini">Connect Gemini</a> · <a href="#global-permissions">Global permissions</a> · <a href="#development-and-testing">Development and testing</a>
 </p>
 
-Orbit is an MCP server that runs on your computer. Gemini and other MCP clients can read code, propose multi-file edits, run tests and check local web pages. **By default, you approve requests in the local console.** You can deny a request or restore files from a checkpoint.
+Orbit Workbench MCP is a local-first **Model Context Protocol (MCP) server** and coding workbench that **lets Gemini Web and other MCP-enabled web AI clients directly read and edit your local codebase**. Without copy-pasting files, web AI can inspect your workspace, propose multi-file diff edits, run shell and Git commands, and verify local pages with Playwright—while **you approve every action in the local console by default**, with one-click rejection and file checkpoints.
 
 ## Quick start
 
-Download and extract the repository. Install **Node.js 22.18+ with npm**. Choose where to open Orbit, then double-click the Windows launcher or run the equivalent command from the repository root.
+Prerequisite: **Node.js 22.18+ with npm**. Clone the repository (or download and extract the archive), then run a launcher from the repository root or double-click the Windows `.cmd` script:
+
+```bash
+git clone https://github.com/Yzcer626/orbit-workbench-mcp.git
+cd orbit-workbench-mcp
+npm run browser
+```
 
 - **Default browser** · Open the web console and Gemini.<br />
   `Orbit-Browser.cmd` or `npm run browser`
