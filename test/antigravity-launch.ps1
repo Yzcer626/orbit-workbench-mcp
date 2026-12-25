@@ -49,3 +49,20 @@ Check 'timeout' @($main) 0 -later 0
 Check 'workers alone' $workers 1
 Check 'unknown process details' $workers 0 -unavailable $true
 Check 'other session or installation' @((App 5 $exe 2), (App 6 $exe 1 'D:\Other\Antigravity.exe')) 1
+
+$titlePattern = '(?i)(?:^|[\s\-|\u00B7\u2014\u2013])(?:Google\s+)?Gemini(?:$|[\s\-|\u00B7\u2014\u2013])|gemini\.google\.com'
+$emDash = [char]0x2014
+$midDot = [char]0x00B7
+foreach ($good in @('Google Gemini', 'Gemini', 'Gemini - Chat', "Chat Title - Google Gemini", "Google Gemini $emDash Orbit", "Gemini $midDot Chat", 'gemini.google.com/app')) {
+    if ($good -notmatch $titlePattern) { throw "Expected title match: $good" }
+}
+foreach ($bad in @('Orbit Workbench', 'Terminal', 'Review', 'MyGeminiClone')) {
+    if ($bad -match $titlePattern) { throw "Unexpected title match: $bad" }
+}
+$urlPattern = '^(?:https://)?gemini\.google\.com(?:/|$)'
+foreach ($good in @('https://gemini.google.com', 'https://gemini.google.com/app', 'https://gemini.google.com/u/1/app/abc', 'gemini.google.com/app')) {
+    if ($good -inotmatch $urlPattern) { throw "Expected URL match: $good" }
+}
+foreach ($bad in @('https://gemini.google.com.evil.com/app', 'https://example.com/gemini.google.com', 'http://gemini.google.com/app')) {
+    if ($bad -imatch $urlPattern) { throw "Unexpected URL match: $bad" }
+}

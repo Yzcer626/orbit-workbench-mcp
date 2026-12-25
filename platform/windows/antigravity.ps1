@@ -21,6 +21,7 @@ function Finish([string] $status) {
         }
         $status += '|' + $script:orbit
     }
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
     [Console]::WriteLine($status)
     exit 0
 }
@@ -49,14 +50,40 @@ if ($sig.Count -ne 1 -or (Get-Item -LiteralPath $exe).VersionInfo.ProductName -n
 $children = [Windows.Automation.TreeScope]::Children
 $descendants = [Windows.Automation.TreeScope]::Descendants
 $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+$visible = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
 function Find-UI($element, $scope, [string]$type, [string]$name = '') {
     if (!$element) { return }
-    $cond = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::$type)
+    $cond = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::$type),
+        $visible
+    )
     if ($name) {
         $label = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name)
         $cond = [Windows.Automation.AndCondition]::new($cond, $label)
     }
-    $element.FindAll($scope, $cond) | Where-Object { !$_.Current.IsOffscreen }
+    $found = $element.FindAll($scope, $cond)
+    if ($found.Count -eq 0) { return }
+    if ($found.Count -eq 1) { return $found[0] }
+    return @($found)
+}
+function Find-ShallowGroups($root, [int]$maxDepth = 3) {
+    if (!$root) { return }
+    $skip = @('Sidebar', 'Breadcrumb', 'Response actions')
+    $queue = [Collections.Generic.Queue[object]]::new()
+    $queue.Enqueue(@($root, 0))
+    while ($queue.Count) {
+        $item = $queue.Dequeue()
+        $node = $item[0]
+        $depth = $item[1]
+        $kids = @(Find-UI $node $children Group)
+        # Side panel is the last top-level group under root; walk top level in reverse to hit it first.
+        if ($depth -eq 0 -and $kids.Count -gt 1) { [Array]::Reverse($kids) }
+        foreach ($child in $kids) {
+            if ($skip -contains $child.Current.Name) { continue }
+            $child
+            if ($depth + 1 -lt $maxDepth) { $queue.Enqueue(@($child, $depth + 1)) }
+        }
+    }
 }
 function Wait-For($query, $seconds = 2) {
     $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
@@ -122,8 +149,17 @@ function Get-Toolbar {
     $origin = [uri]$doc.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
     if ($origin.Host -eq '127.0.0.1' -and (Find-UI $bar $children Button 'Toggle Sidebar')) { return $bar }
 }
-# Read only the signed App's outer route. A history click need not emit a
-# lifecycle hook. Never start, focus or navigate a window to find a thread.
+function Find-ProjectPicker([string]$exact = '') {
+    $candidates = @()
+    foreach ($container in (@($bar) + @(Find-ShallowGroups $bar 4))) {
+        foreach ($btn in @(Find-UI $container $children Button $exact)) {
+            if ($exact -or $btn.Current.Name.StartsWith('Select project, current: ')) { $candidates += $btn }
+        }
+    }
+    return $candidates
+}
+# Read only the signed App's outer route (and the home screen's selected project).
+# A history click need not emit a lifecycle hook. Never start, focus or navigate a window.
 if ($PanelContext) {
     try {
         $hwnd = Get-Window
@@ -133,7 +169,15 @@ if ($PanelContext) {
         $doc = $walker.GetParent($walker.GetParent($bar))
         $url = [uri]$doc.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
         if ($url.AbsolutePath -match '^/c/([0-9a-fA-F-]{36})/?$') { Finish $Matches[1] }
-        if ($url.AbsolutePath -eq '/' -or $url.AbsolutePath.StartsWith('/view/')) { Finish 'global' }
+        if ($url.AbsolutePath -eq '/') {
+            $picker = @(Find-ProjectPicker)
+            if ($picker.Count -eq 1) {
+                $selected = $picker[0].Current.Name.Substring('Select project, current: '.Length).Trim()
+                if ($selected) { Finish ('project:' + $selected) }
+            }
+            Finish 'global'
+        }
+        if ($url.AbsolutePath.StartsWith('/view/')) { Finish 'global' }
     } catch {}
     Finish 'unsupported'
 }
@@ -144,9 +188,13 @@ function Invoke-Button($button) {
 function Get-Address {
     # Address bar: root > side pane > browser groups > toolbar. Never enter
     # nested documents (including a page which imitates the browser controls).
-    foreach ($pane in (Find-UI $bar $children Group)) {
-        foreach ($browser in (Find-UI $pane $children Group)) {
-            foreach ($strip in (Find-UI $browser $children Group)) {
+    $skip = @('Sidebar', 'Breadcrumb')
+    $panes = @(Find-UI $bar $children Group)
+    if ($panes.Count -gt 1) { [Array]::Reverse($panes) }
+    foreach ($pane in $panes) {
+        if ($skip -contains $pane.Current.Name) { continue }
+        foreach ($browser in @(Find-UI $pane $children Group)) {
+            foreach ($strip in @(Find-UI $browser $children Group)) {
                 $box = Find-UI $strip $children ComboBox 'Address bar'
                 if ($box -and (Find-UI $strip $children Button 'Open in external browser') -and (Find-UI $strip $children Button 'Back')) { return $box }
             }
@@ -154,18 +202,35 @@ function Get-Address {
     }
 }
 function Get-LaunchGroup {
-    foreach ($button in (Find-UI $bar $descendants Button 'Browser')) {
-        $group = $walker.GetParent($button)
+    # Walk only shallow chrome groups so long conversations and loaded pages are never scanned.
+    foreach ($group in (Find-ShallowGroups $bar 4)) {
+        if (!(Find-UI $group $children Button 'Browser')) { continue }
         # Overview has Review; the 2.43 new-tab chooser has Open File instead.
         if (!(Find-UI $group $children Button 'Terminal')) { continue }
         if (!(Find-UI $group $children Button 'Open File') -and !(Find-UI $group $children Button 'Review')) { continue }
-        $ancestor = $walker.GetParent($group)
-        for ($i = 0; $i -lt 3; $i++) {
-            if ([Windows.Automation.Automation]::Compare($bar, $ancestor)) { return $group }
-            if ($ancestor.Current.ControlType -ne [Windows.Automation.ControlType]::Group) { break }
-            $ancestor = $walker.GetParent($ancestor)
-        }
+        return $group
     }
+}
+function Find-PluginsMenu {
+    $menu = Find-UI $bar $children Menu 'Plugins'
+    if ($menu) { return $menu }
+    foreach ($group in (Find-ShallowGroups $bar 6)) {
+        $menu = Find-UI $group $children Menu 'Plugins'
+        if ($menu) { return $menu }
+    }
+    $doc = $walker.GetParent($walker.GetParent($bar))
+    if ($doc) {
+        $menu = Find-UI $doc $children Menu 'Plugins'
+        if ($menu) { return $menu }
+    }
+    $cond = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Menu),
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Plugins')
+        ),
+        $visible
+    )
+    return $bar.FindFirst($descendants, $cond)
 }
 function Open-Chooser {
     $new = Find-UI $bar $children Button 'New Tab'
@@ -191,12 +256,12 @@ function Open-Orbit {
     $popup = $plugins.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     $popup.Expand()
     try {
-        $menu = Wait-For { Find-UI $bar $descendants Menu 'Plugins' } 1
+        $menu = Wait-For { Find-PluginsMenu } 2
         if (!$menu -or $menu.Count -gt 1) { return }
         $entry = @(Find-UI $menu $descendants MenuItem 'Orbit Workbench')
         if ($entry.Count -ne 1) { return }
         Invoke-Button $entry[0]
-        if (Wait-For { Get-OrbitTab }) { $script:orbit = 'opened' }
+        if (Wait-For { Get-OrbitTab } 4) { $script:orbit = 'opened' }
     } finally {
         try { if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() } } catch {}
     }
@@ -209,10 +274,15 @@ function Get-SidePanel {
     $sidebar = Find-UI $bar $children Button 'Toggle Sidebar'
     $state = $sidebar.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
     if ($state.Current.ExpandCollapseState -eq 'Collapsed') { $state.Expand() }
-    $link = Wait-For { Find-UI $bar $descendants Hyperlink 'New Conversation' } 1
-    if (!$link -or $link.Count -gt 1) { return }
-    $parent = $walker.GetParent($link)
-    if (!(Find-UI $parent $children Hyperlink 'Plugins') -or ![Windows.Automation.Automation]::Compare($bar, $walker.GetParent($parent))) { return }
+    $link = Wait-For {
+        $matches = @()
+        foreach ($parent in @(Find-UI $bar $children Group)) {
+            $found = @(Find-UI $parent $children Hyperlink 'New Conversation')
+            if ($found.Count -eq 1 -and (Find-UI $parent $children Hyperlink 'Plugins')) { $matches += $found[0] }
+        }
+        if ($matches.Count -eq 1) { return $matches[0] }
+    } 1
+    if (!$link) { return }
     $doc = $walker.GetParent($walker.GetParent($bar))
     $origin = [uri]$doc.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
     $href = [uri]$link.GetCurrentPropertyValue([Windows.Automation.ValuePattern]::ValueProperty)
@@ -226,11 +296,11 @@ function Is-Target($box) {
     if ($SmokePort) { return $url -ceq $target }
     $focus = [Windows.Automation.AutomationElement]::FocusedElement
     if ($focus -and $focus.Current.ControlType -eq [Windows.Automation.ControlType]::ListItem) { return $false }
-    return $url -cmatch '^https://gemini\.google\.com(?:/|$)'
+    return $url -imatch '^(?:https://)?gemini\.google\.com(?:/|$)'
 }
 function Select-Project {
     # Never open a conversation or create a project to force a match.
-    $picker = @(Find-UI $bar $descendants Button | Where-Object { $_.Current.Name.StartsWith('Select project, current: ') })
+    $picker = @(Find-ProjectPicker)
     if ($picker.Count -ne 1) { Finish 'project' }
     if ($picker[0].Current.Name -ceq "Select project, current: $ProjectName") { return }
     $picker[0].GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -243,7 +313,41 @@ function Select-Project {
         Finish 'project'
     }
     Invoke-Button $items[0]
-    if (!(Wait-For { Find-UI $bar $descendants Button "Select project, current: $ProjectName" })) { Finish 'project' }
+    if (!(Wait-For { Find-ProjectPicker "Select project, current: $ProjectName" })) { Finish 'project' }
+}
+function Find-ExistingTargetTab {
+    $tabs = @(Find-UI $bar $children Button)
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($tab in $tabs) {
+        $n = $tab.Current.Name
+        if ($n) { $null = $names.Add($n) }
+    }
+    $closeable = @()
+    foreach ($tab in $tabs) {
+        $name = $tab.Current.Name
+        if (!$name -or $name -ceq 'Orbit Workbench') { continue }
+        if ($names.Contains('Close ' + $name)) { $closeable += $tab }
+    }
+    $checked = @{}
+    foreach ($tab in $closeable) {
+        if ($tab.Current.Name -notmatch $title) { continue }
+        $checked[$tab.Current.Name] = $true
+        # When keeping the Orbit panel visible, a title-matched Gemini tab already exists;
+        # avoid switching away and flashing tabs just to re-check it.
+        if (!$SmokePort -and $OrbitPanel -and $script:orbit -ne 'missing') { return $true }
+        Invoke-Button $tab
+        if (Wait-For { Is-Target (Get-Address) } 2) { return $true }
+    }
+    if ($SmokePort) { return $false }
+    $nonBrowser = @('Terminal', 'Review', 'Open File', 'Browser', 'Artifacts', 'Files')
+    foreach ($tab in $closeable) {
+        $name = $tab.Current.Name
+        if ($checked[$name] -or $nonBrowser -contains $name) { continue }
+        Invoke-Button $tab
+        $box = Wait-For { Get-Address } 0.6
+        if (Is-Target $box) { return $true }
+    }
+    return $false
 }
 function Open-Browser {
     $hwnd = Get-OrStartWindow
@@ -258,7 +362,7 @@ function Open-Browser {
     if ($ProjectName) { Select-Project }
     if ($AppOnly -and !$OrbitPanel) { Finish 'app' }
     $target = 'https://gemini.google.com/app'
-    $title = '^(?:Google Gemini|Gemini)(?:$| [-|])'
+    $title = '(?i)(?:^|[\s\-|\u00B7\u2014\u2013])(?:Google\s+)?Gemini(?:$|[\s\-|\u00B7\u2014\u2013])|gemini\.google\.com'
     if ($SmokePort) {
         if ($SmokePort -lt 1024 -or $SmokePort -in 4317,4318) { Finish 'unsupported' }
         $target = "http://127.0.0.1:$SmokePort/orbit-browser-check"
@@ -275,14 +379,7 @@ function Open-Browser {
     }
     if ($AppOnly) { Finish 'app' }
     if ($active) { Finish 'reused' }
-    if ($ReuseTab) {
-        foreach ($tab in (Find-UI $bar $children Button)) {
-            if ($tab.Current.Name -cnotmatch $title) { continue }
-            if (!(Find-UI $bar $children Button ('Close ' + $tab.Current.Name))) { continue }
-            Invoke-Button $tab
-            if (Wait-For { Is-Target (Get-Address) } 1) { Finish 'reused' }
-        }
-    }
+    if ($ReuseTab -and (Find-ExistingTargetTab)) { Finish 'reused' }
     $group = Open-Chooser
     Invoke-Button (Find-UI $group $children Button 'Browser')
     $box = Wait-For { Get-Address }
