@@ -170,11 +170,16 @@ const views = new Map();
 function consoleRoute(route, write) {
   if (typeof route !== 'string') return false;
   if (route === 'workspaces') return true;
-  if (!write) return /^(state|checkpoints|diagnostics|(images|jobs|notes)\/[\w-]+)$/.test(route);
+  if (!write)
+    return /^(state|checkpoints|diagnostics|memory|(images|jobs)\/[\w-]+|notes\/(workspace|global)\/[\w-]+)$/.test(
+      route,
+    );
   return (
-    /^(permissions|preferences|launch|startup|startup\/default|stop|notes)$/.test(route) ||
+    /^(permissions|preferences|launch|startup|startup\/default|stop|memory|memory\/rollback|notes\/(workspace|global))$/.test(
+      route,
+    ) ||
     /^(auth\/(pair|local|oauth|reset)|conversations\/[a-z]+|checkpoints\/[\w-]+)$/.test(route) ||
-    /^(jobs\/[\w-]+\/stop|reviews\/[\w-]+\/(approve|deny)|notes\/[\w-]+\/(update|archive|delete))$/.test(
+    /^(jobs\/[\w-]+\/stop|reviews\/[\w-]+\/(approve|deny)|notes\/(workspace|global)\/[\w-]+\/(update|archive|delete))$/.test(
       route,
     )
   );

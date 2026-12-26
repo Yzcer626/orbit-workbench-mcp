@@ -87,6 +87,7 @@ export async function createWorktree(w, plan, params, expectedMode) {
     save(filename, plan.config);
     createdProfile = filename;
     new Conversations(cfg).retain(plan.snapshot);
+    w.memory?.copyTo(cfg.state);
     return {
       workspace: cfg.root,
       projectId: cfg.projectId,

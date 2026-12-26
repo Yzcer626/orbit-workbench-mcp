@@ -11,7 +11,7 @@ import { buildMcp } from './mcp.mjs';
 import { Provider, mountAuth, sameSecret } from './oauth.mjs';
 import { initializeEndpoint, oauthEnabled, saveEndpoint } from './endpoint.mjs';
 import { base } from '../startup/config.mjs';
-import { preferredLocale, saveLocale } from '../startup/preferences.mjs';
+import { preferredLocale, savePreferences } from '../startup/preferences.mjs';
 import { supportedLocale, translator } from '../../shared/i18n/index.js';
 
 function appBase() {
@@ -101,7 +101,7 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
     if (!spaces.panel.summaryKey || !sameSecret(req.get('x-orbit-panel'), spaces.panel.summaryKey))
       return res.sendStatus(401);
     if (!spaces.panel.session || !spaces.panel.selected()) return res.sendStatus(403);
-    const { projectId, root, remote, reviews, permissions, sessions, artifacts } = auth.w.state();
+    const { projectId, root, remote, reviews, permissions, sessions, workspaceNotes } = auth.w.state();
     const chosen = sessions.find((s) => s.id === spaces.panel.session);
     if (!chosen) return res.sendStatus(403);
     res.json({
@@ -114,7 +114,7 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
         .slice(0, 18)
         .map(({ id, kind, at, status, verification }) => ({ id, kind, at, status, verification })),
       jobs: auth.w.jobs.list(),
-      artifacts: artifacts.map(({ kind, at }) => ({ kind, at })),
+      notes: workspaceNotes.map(({ id, at }) => ({ id, at })),
       checkpoints: auth.w.ws.list().map(({ id, status, at }) => ({ id, status, at })),
       selected: chosen.branch ? { id: chosen.branch.slice(0, 8), type: 'Bound conversation' } : null,
     });
@@ -232,8 +232,7 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
     res.json(result);
   });
   app.post('/api/preferences', (req, res) => {
-    saveLocale(auth.cfg.storage, req.body?.locale);
-    res.json({ locale: req.body.locale });
+    res.json(savePreferences(auth.cfg.storage, req.body));
   });
   app.get('/api/diagnostics', async (_req, res) => res.json(await diagnostics(auth.cfg)));
   app.post('/api/stop', (_req, res) => {
@@ -293,19 +292,28 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
     res.json(await auth.w.jobs.logs(req.params.id, 0, req.orbitLocale)),
   );
   app.post('/api/jobs/:id/stop', async (req, res) => res.json(await auth.w.jobs.stop(req.params.id)));
-  app.get('/api/notes/:id', (req, res) => res.json(auth.w.note(req.params.id)));
-  app.post('/api/notes', (req, res) =>
+  app.get('/api/memory', (_req, res) => res.json(auth.w.readMemory(true)));
+  app.post('/api/memory', (req, res) =>
+    res.json(auth.w.updateMemory({ body: req.body?.body, version: req.body?.version }, 'console')),
+  );
+  app.post('/api/memory/rollback', (req, res) =>
+    res.json(auth.w.rollbackMemory(req.body?.version, 'console')),
+  );
+  app.get('/api/notes/:scope/:id', (req, res) =>
+    res.json(auth.w.readNote(req.params.scope, req.params.id)),
+  );
+  app.post('/api/notes/:scope', (req, res) =>
     res.json(
-      auth.w.remember({ kind: req.body?.kind, title: req.body?.title, body: req.body?.body }, 'console'),
+      auth.w.saveNote(req.params.scope, { title: req.body?.title, body: req.body?.body }, 'console'),
     ),
   );
-  app.post('/api/notes/:id/update', (req, res) =>
+  app.post('/api/notes/:scope/:id/update', (req, res) =>
     res.json(
-      auth.w.remember(
+      auth.w.saveNote(
+        req.params.scope,
         {
           id: req.params.id,
           version: req.body?.version,
-          kind: req.body?.kind,
           title: req.body?.title,
           body: req.body?.body,
         },
@@ -313,10 +321,12 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
       ),
     ),
   );
-  app.post('/api/notes/:id/archive', (req, res) =>
-    res.json(auth.w.archiveNote(req.params.id, req.body?.archived !== false, 'console')),
+  app.post('/api/notes/:scope/:id/archive', (req, res) =>
+    res.json(auth.w.archiveNote(req.params.scope, req.params.id, req.body?.archived !== false, 'console')),
   );
-  app.post('/api/notes/:id/delete', (req, res) => res.json(auth.w.deleteNote(req.params.id, 'console')));
+  app.post('/api/notes/:scope/:id/delete', (req, res) =>
+    res.json(auth.w.deleteNote(req.params.scope, req.params.id, 'console')),
+  );
   app.get('/api/checkpoints', (_req, res) => res.json(auth.w.ws.list()));
   app.post('/api/checkpoints/:id', (req, res) =>
     res.json(

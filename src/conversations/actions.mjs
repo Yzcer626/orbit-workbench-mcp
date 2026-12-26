@@ -10,11 +10,11 @@ export async function conversationAction(workbench, action, p) {
     case 'connect':
       return h.connect(p);
     case 'refresh':
-      return h.refresh(p.locale);
+      return h.refresh(p.locale, p.scope);
     case 'clear':
       return h.clear();
     case 'remove': {
-      const removed = h.remove(p.id);
+      const removed = h.remove(p.id, p.scope);
       for (const session of workbench.sessions.values())
         if (session.branch && !removed.items.some((i) => i.id === session.branch)) {
           session.branch = null;
@@ -36,6 +36,8 @@ export async function conversationAction(workbench, action, p) {
       return h.append(p);
     case 'import':
       return h.importCopy(p);
+    case 'save':
+      return h.saveAi(p);
     case 'fork':
       return h.retain(h.branch(p, await baseline(workbench.ws)));
     case 'worktree': {

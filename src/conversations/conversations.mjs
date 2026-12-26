@@ -9,6 +9,7 @@ import {
   redact,
   transcriptKey,
 } from './transcripts.mjs';
+import { redactSecrets } from '../memory/store.mjs';
 
 const validTitle = (value) => typeof value === 'string' && value.trim() && value.length <= 160;
 const versionOf = (value) => hash(JSON.stringify(value));
@@ -77,6 +78,18 @@ function parseConversations(raw) {
   );
   return raw;
 }
+function parseGlobalConversations(raw) {
+  ensure(
+    raw &&
+      typeof raw === 'object' &&
+      Array.isArray(raw.branches) &&
+      raw.meta &&
+      typeof raw.meta === 'object' &&
+      !Array.isArray(raw.meta),
+    'Invalid global conversations state',
+  );
+  return raw;
+}
 function parseHint(raw) {
   ensure(raw && typeof raw === 'object' && !Array.isArray(raw), 'Invalid refresh hint');
   return raw;
@@ -90,6 +103,12 @@ export class Conversations {
       { sources: [], branches: [], meta: {}, selected: null },
       parseConversations,
     );
+    this.globalFile = path.join(cfg.storage, 'global-conversations.json');
+    this.globalData = loadSafe(
+      this.globalFile,
+      { branches: [], meta: {}, selected: null },
+      parseGlobalConversations,
+    );
     this.hintFile = path.join(cfg.state, 'refresh.json');
     this.index = new Map();
     this.errors = [];
@@ -99,6 +118,16 @@ export class Conversations {
   }
   persist() {
     save(this.file, this.data);
+  }
+  persistGlobal() {
+    save(this.globalFile, this.globalData);
+  }
+  reloadGlobal() {
+    this.globalData = loadSafe(
+      this.globalFile,
+      { branches: [], meta: {}, selected: null },
+      parseGlobalConversations,
+    );
   }
   poll() {
     const hint = loadSafe(this.hintFile, {}, parseHint);
@@ -111,7 +140,8 @@ export class Conversations {
       this.refresh();
     return this.revision;
   }
-  refresh(locale) {
+  refresh(locale, scope = 'workspace') {
+    this.reloadGlobal();
     const hint = loadSafe(this.hintFile, {}, parseHint);
     this.revision = hint.revision;
     let remaining = 96 * 1024 * 1024;
@@ -188,7 +218,7 @@ export class Conversations {
       }
     }
     if (changed) this.persist();
-    return this.list(locale);
+    return this.list(locale, scope);
   }
   connect({ host, path: raw, projectId, activityOnly }) {
     ensure(
@@ -213,8 +243,16 @@ export class Conversations {
       }
     for (const [id, p] of this.previews) if (!session || p.session === session) this.previews.delete(id);
   }
-  remove(id) {
+  remove(id, scope) {
     this.cancel();
+    this.reloadGlobal();
+    if (this.globalData.branches.some((b) => b.id === id)) {
+      this.globalData.branches = this.globalData.branches.filter((b) => b.id !== id);
+      if (this.globalData.selected === id) this.globalData.selected = null;
+      delete this.globalData.meta[id];
+      this.persistGlobal();
+      return this.list(undefined, scope || 'global');
+    }
     const removed = [...this.index.values()].filter((c) => c.source === id).map((c) => c.id);
     this.data.sources = this.data.sources.filter((s) => s.id !== id);
     this.data.branches = this.data.branches.filter((b) => b.id !== id);
@@ -223,7 +261,7 @@ export class Conversations {
       delete this.data.meta[key];
     }
     this.persist();
-    return this.refresh();
+    return this.refresh(undefined, scope || 'workspace');
   }
   clear() {
     this.cancel();
@@ -238,11 +276,15 @@ export class Conversations {
     return this.list();
   }
   get(id, locale = 'en') {
+    const globalItem = this.globalData.branches.find((b) => b.id === id);
     const item =
-      this.data.branches.find((b) => b.id === id) || [...this.index.values()].find((c) => c.id === id);
+      globalItem ||
+      this.data.branches.find((b) => b.id === id) ||
+      [...this.index.values()].find((c) => c.id === id);
     ensure(item, 'Conversation unavailable. Check the source and project.');
+    const isGlobal = !!globalItem;
     const { log, ...record } = item;
-    const meta = this.data.meta[id] || {};
+    const meta = (isGlobal ? this.globalData.meta[id] : this.data.meta[id]) || {};
     const last = complete(log.turns);
     const t = translator(locale);
     // Only localize automatically generated prefixes. Renames and imported titles are verbatim.
@@ -254,6 +296,7 @@ export class Conversations {
     return {
       ...record,
       ...meta,
+      scope: isGlobal ? 'global' : 'workspace',
       title:
         meta.title ||
         forkTitle(record.title, forkDepth) ||
@@ -261,7 +304,7 @@ export class Conversations {
       forkDepth,
       parentTitle: forkTitle(meta.parentTitle || record.parentTitle, (record.forkDepth ?? 1) - 1),
       nativeId: log.nativeId,
-      workspace: this.cfg.root,
+      workspace: isGlobal ? record.workspace || null : this.cfg.root,
       at: meta.at || log.at,
       verified: log.verified || record.hook,
       partial: log.partial,
@@ -274,7 +317,24 @@ export class Conversations {
       evidence: record.evidence || [],
     };
   }
-  list(locale) {
+  list(locale, scope = 'workspace') {
+    if (scope === 'global') {
+      const items = [...this.globalData.branches]
+        .map(({ id }) => {
+          const { turns, evidence, ...meta } = this.get(id, locale);
+          return { ...meta, count: turns.length };
+        })
+        .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.at.localeCompare(a.at));
+      return {
+        items,
+        selected: this.globalData.selected,
+        sources: [],
+        roots: sourceRoots,
+        errors: [],
+        scope: 'global',
+        globalCount: items.length,
+      };
+    }
     const items = [...this.index.values(), ...this.data.branches]
       .map(({ id }) => {
         const { turns, evidence, ...meta } = this.get(id, locale);
@@ -287,6 +347,8 @@ export class Conversations {
       sources: this.data.sources,
       roots: sourceRoots,
       errors: this.errors,
+      scope: 'workspace',
+      globalCount: this.globalData.branches.length,
     };
   }
   linkNative({ id, parent, turn }) {
@@ -320,11 +382,13 @@ export class Conversations {
     return this.get(id);
   }
   update({ id, title, pinned, archived, turn, select }) {
+    this.reloadGlobal();
     const c = this.get(id);
-    const meta = (this.data.meta[id] ??= {});
+    const store = c.scope === 'global' ? this.globalData : this.data;
+    const meta = (store.meta[id] ??= {});
     if (title !== undefined) {
       ensure(validTitle(title), 'Invalid title');
-      meta.title = redact(title);
+      meta.title = redactSecrets(redact(title));
     }
     if (typeof pinned === 'boolean') meta.pinned = pinned;
     if (typeof archived === 'boolean') meta.archived = archived;
@@ -333,11 +397,107 @@ export class Conversations {
       meta.turn = turn;
     }
     if (select) {
-      this.data.selected = id;
+      store.selected = id;
       meta.at = now();
     }
-    this.persist();
+    if (c.scope === 'global') this.persistGlobal();
+    else this.persist();
     return this.get(id);
+  }
+  saveAi({ scope = 'workspace', id, title, turns }) {
+    ensure(scope === 'workspace' || scope === 'global', 'Invalid conversation scope');
+    ensure(Array.isArray(turns) && turns.length >= 1 && turns.length <= 100, 'Provide 1 to 100 turns');
+    this.reloadGlobal();
+    const ts = now();
+    const converted = turns.map((turn) => {
+      ensure(
+        turn &&
+          typeof turn.user === 'string' &&
+          turn.user.trim() &&
+          turn.user.length <= 32000 &&
+          typeof turn.assistant === 'string' &&
+          turn.assistant.trim() &&
+          turn.assistant.length <= 32000,
+        'Invalid conversation turn',
+      );
+      const at = typeof turn.at === 'string' && turn.at.trim() ? turn.at.trim().slice(0, 64) : ts;
+      const messages = [{ role: 'user', text: redactSecrets(redact(turn.user)), at }];
+      if (Array.isArray(turn.toolCalls) && turn.toolCalls.length) {
+        ensure(turn.toolCalls.length <= 50, 'Too many tool calls in one turn');
+        const calls = turn.toolCalls.map((tc) => {
+          ensure(tc && typeof tc.name === 'string' && tc.name.trim(), 'Invalid tool call');
+          return {
+            name: redactSecrets(tc.name.trim().slice(0, 120)),
+            ...(typeof tc.target === 'string' && tc.target.trim()
+              ? { target: redactSecrets(tc.target.trim().slice(0, 480)) }
+              : {}),
+            ...(typeof tc.status === 'string' && tc.status.trim()
+              ? { status: redactSecrets(tc.status.trim().slice(0, 60)) }
+              : {}),
+            ...(typeof tc.summary === 'string' && tc.summary.trim()
+              ? { summary: redactSecrets(redact(tc.summary.trim().slice(0, 1000))) }
+              : {}),
+          };
+        });
+        messages.push({
+          role: 'tool',
+          text: calls
+            .map((c) => [c.name, c.target, c.status, c.summary].filter(Boolean).join(' · '))
+            .join('\n'),
+          calls,
+          at,
+        });
+      }
+      messages.push({ role: 'assistant', text: redactSecrets(redact(turn.assistant)), at });
+      return { complete: true, messages };
+    });
+    const store = scope === 'global' ? this.globalData : this.data;
+    const persist = () => (scope === 'global' ? this.persistGlobal() : this.persist());
+    if (id) {
+      const existing = store.branches.find((b) => b.id === id && b.host === 'ai');
+      ensure(existing, 'Unknown AI conversation in this scope');
+      if (title !== undefined) {
+        ensure(validTitle(title), 'Invalid title');
+        existing.title = redactSecrets(redact(title.trim()));
+      }
+      existing.log.turns.push(...converted);
+      existing.log.digest = versionOf(existing.log.turns);
+      existing.log.at = ts;
+      store.selected = existing.id;
+      persist();
+      return {
+        id: existing.id,
+        scope,
+        title: existing.title,
+        turns: existing.log.turns.length,
+        version: existing.log.digest,
+        at: existing.log.at,
+      };
+    }
+    ensure(validTitle(title), 'Invalid title');
+    ensure(store.branches.length < 100, 'Archive externally and remove unused branches');
+    const cleanTitle = redactSecrets(redact(title.trim()));
+    const branch = {
+      id: uid(),
+      host: 'ai',
+      scope,
+      savedByAi: true,
+      title: cleanTitle,
+      workspace: scope === 'workspace' ? this.cfg.root : null,
+      log: { turns: converted, digest: versionOf(converted), at: ts },
+      evidence: [],
+    };
+    store.branches.push(branch);
+    store.selected = branch.id;
+    persist();
+    return {
+      id: branch.id,
+      scope,
+      title: branch.title,
+      turns: branch.log.turns.length,
+      version: branch.log.digest,
+      at: branch.log.at,
+    };
   }
   slice({ id, turn, version }) {
     this.refresh();
