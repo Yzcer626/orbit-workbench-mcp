@@ -10,7 +10,7 @@ import { base } from '../src/startup/config.mjs';
 import { atomic, pause, save } from '../src/common.mjs';
 import { serve } from '../src/transport/http.mjs';
 import { launch } from '../src/execution/browser.mjs';
-import { Startup } from '../src/startup/startup.mjs';
+import { Startup, browserLaunchCommand, listChromeProfiles } from '../src/startup/startup.mjs';
 
 async function mock(t) {
   const f = await fixture(t);
@@ -246,6 +246,118 @@ test('saved preferences survive the two-launcher upgrade; browser failures keep 
   assert.deepEqual(await startup.launch('browser'), { consoleOpened: false, status: 'browserFailed' });
 });
 
+test('Chrome profile discovery, launch command resolution and profile persistence work safely', async (t) => {
+  const { cfg, storage } = await fixture(t);
+  const localState = path.join(storage, 'Local State');
+  save(localState, {
+    profile: {
+      info_cache: {
+        'Profile 10': { name: 'Work', gaia_name: 'Work Account' },
+        'Profile 2': { name: 'Mary', gaia_name: '' },
+        Default: { name: 'Dreith', gaia_name: 'Dreith Palka' },
+        'Profile 1': { name: 'Loreen', user_name: 'loreen@example.com' },
+        '../escape': { name: 'Bad' },
+        '-flag': { name: 'BadFlag' },
+      },
+    },
+  });
+  assert.deepEqual(listChromeProfiles(localState), [
+    { id: 'Default', name: 'Dreith', account: 'Dreith Palka', label: 'Dreith (Dreith Palka)' },
+    {
+      id: 'Profile 1',
+      name: 'Loreen',
+      account: 'loreen@example.com',
+      label: 'Loreen (loreen@example.com)',
+    },
+    { id: 'Profile 2', name: 'Mary', account: '', label: 'Mary' },
+    { id: 'Profile 10', name: 'Work', account: 'Work Account', label: 'Work (Work Account)' },
+  ]);
+  assert.deepEqual(listChromeProfiles(path.join(storage, 'missing')), []);
+  fs.writeFileSync(path.join(storage, 'corrupt'), '{bad json');
+  assert.deepEqual(listChromeProfiles(path.join(storage, 'corrupt')), []);
+
+  assert.deepEqual(
+    browserLaunchCommand('https://gemini.google.com/app', {
+      profile: 'Profile 1',
+      platform: 'win32',
+      env: { SystemRoot: 'C:\\Windows' },
+      chrome: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    }),
+    {
+      executable: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      args: ['--profile-directory=Profile 1', 'https://gemini.google.com/app'],
+      detached: true,
+    },
+  );
+  assert.deepEqual(
+    browserLaunchCommand('https://gemini.google.com/app', {
+      profile: '',
+      platform: 'win32',
+      env: { SystemRoot: 'C:\\Windows' },
+      chrome: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    }),
+    {
+      executable: path.join('C:\\Windows', 'System32', 'rundll32.exe'),
+      args: ['url.dll,FileProtocolHandler', 'https://gemini.google.com/app'],
+      detached: false,
+    },
+  );
+  assert.deepEqual(
+    browserLaunchCommand('https://gemini.google.com/app', {
+      profile: 'Profile 1',
+      platform: 'win32',
+      env: { SystemRoot: 'C:\\Windows' },
+      chrome: null,
+    }),
+    {
+      executable: path.join('C:\\Windows', 'System32', 'rundll32.exe'),
+      args: ['url.dll,FileProtocolHandler', 'https://gemini.google.com/app'],
+      detached: false,
+    },
+  );
+  assert.deepEqual(
+    browserLaunchCommand('https://gemini.google.com/app', {
+      profile: '--evil',
+      platform: 'darwin',
+      env: {},
+      chrome: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    }),
+    {
+      executable: '/usr/bin/open',
+      args: ['https://gemini.google.com/app'],
+      detached: false,
+    },
+  );
+
+  const calls = [];
+  const startup = new Startup(
+    cfg,
+    true,
+    () => assert.fail('unexpected App launch'),
+    (url, opts) => calls.push({ url, opts }),
+    () => listChromeProfiles(localState),
+  );
+  assert.equal(startup.state().browserProfiles.length, 4);
+  assert.equal(startup.options.browserProfile, '');
+  await startup.launch('browser');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].opts, undefined);
+  assert.equal(calls[1].opts, undefined);
+
+  const authStub = { reconnect: true, reset() {} };
+  startup.update({ browserProfile: 'Profile 1' }, authStub);
+  assert.equal(new Startup(cfg).options.browserProfile, 'Profile 1');
+  startup.update({ reuseTab: false }, authStub);
+  assert.equal(new Startup(cfg).options.browserProfile, 'Profile 1');
+  for (const invalid of ['../bad', '-flag', 'Profile/1', 'Profile\\1', 123]) {
+    assert.throws(() => startup.update({ browserProfile: invalid }, authStub), /Invalid startup settings/);
+  }
+  await startup.launch('browser');
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls[2].opts, { profile: 'Profile 1' });
+  assert.deepEqual(calls[3].opts, { profile: 'Profile 1' });
+});
+
 test('desktop controls are local only, accept no URLs or executable paths and coalesce launches', async (t) => {
   const { cfg, key, startup, calls, storage, root } = await mock(t);
   const post = (url, data, admin = key, origin = cfg.admin) =>
@@ -401,6 +513,7 @@ test(
       openGemini: false,
       reuseTab: false,
       projectName: 'My demo',
+      browserProfile: '',
     });
     await project.fill('-invalid');
     const [rejected] = await Promise.all([saved(), project.blur()]);

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,6 +6,10 @@ import { z } from 'zod';
 import { base, profileId } from './config.mjs';
 import { ensure, load, loadSafe, removeIfExists, save, token, trimmedEnv } from '../common.mjs';
 
+const browserProfile = z
+  .string()
+  .max(64)
+  .regex(/^$|^(?!-)(?!.*\.\.)[A-Za-z0-9 _.-]+$/);
 const schema = z.strictObject({
   openGemini: z.boolean(),
   reuseTab: z.boolean(),
@@ -14,9 +18,16 @@ const schema = z.strictObject({
     .max(100)
     .regex(/^(?!-)[^\x00-\x1f"\\/]*$/),
   reconnect: z.boolean(),
+  browserProfile,
 });
 const changes = schema.partial();
-const defaults = { openGemini: true, reuseTab: true, projectName: '', reconnect: false };
+const defaults = {
+  openGemini: true,
+  reuseTab: true,
+  projectName: '',
+  reconnect: false,
+  browserProfile: '',
+};
 const optionsFile = (cfg) => path.join(cfg.state, 'startup.json');
 const pinFile = (storage) => path.join(storage, 'launch.json');
 export function pinnedProfile(storage) {
@@ -99,18 +110,98 @@ export function installed() {
     fs.existsSync(path.join(process.env.LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe'))
   );
 }
-export async function openBrowser(url) {
+export function chromeLocalStatePath(platform = process.platform, env = process.env) {
+  if (platform === 'win32') {
+    if (!env.LOCALAPPDATA) return null;
+    return path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'User Data', 'Local State');
+  }
+  if (platform === 'darwin') {
+    if (!env.HOME) return null;
+    return path.join(env.HOME, 'Library', 'Application Support', 'Google', 'Chrome', 'Local State');
+  }
+  const configHome = env.XDG_CONFIG_HOME || (env.HOME ? path.join(env.HOME, '.config') : null);
+  return configHome ? path.join(configHome, 'google-chrome', 'Local State') : null;
+}
+function profileOrder(id) {
+  if (id === 'Default') return [0, 0, id];
+  const match = id.match(/^Profile (\d+)$/);
+  if (match) return [1, Number(match[1]), id];
+  return [2, 0, id];
+}
+export function listChromeProfiles(localStatePath = chromeLocalStatePath()) {
+  if (!localStatePath || !fs.existsSync(localStatePath)) return [];
+  let cache;
+  try {
+    cache = JSON.parse(fs.readFileSync(localStatePath, 'utf8').replace(/^\uFEFF/, ''))?.profile?.info_cache;
+  } catch {
+    return [];
+  }
+  if (!cache || typeof cache !== 'object' || Array.isArray(cache)) return [];
+  const profiles = [];
+  for (const [id, info] of Object.entries(cache)) {
+    if (!id || !browserProfile.safeParse(id).success) continue;
+    if (!info || typeof info !== 'object' || Array.isArray(info)) continue;
+    const name = typeof info.name === 'string' ? info.name.trim() : '';
+    const gaia = typeof info.gaia_name === 'string' ? info.gaia_name.trim() : '';
+    const user = typeof info.user_name === 'string' ? info.user_name.trim() : '';
+    const account = gaia || user;
+    const label = name && account && name !== account ? `${name} (${account})` : name || account || id;
+    profiles.push({ id, name: name || id, account, label });
+  }
+  profiles.sort((a, b) => {
+    const [ag, an, ai] = profileOrder(a.id);
+    const [bg, bn, bi] = profileOrder(b.id);
+    return ag - bg || an - bn || ai.localeCompare(bi);
+  });
+  return profiles;
+}
+export function findChrome(platform = process.platform, env = process.env, exists = fs.existsSync) {
+  const candidates =
+    platform === 'win32'
+      ? [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA]
+          .filter(Boolean)
+          .map((dir) => path.join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe'))
+      : platform === 'darwin'
+        ? [
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+            env.HOME &&
+              path.join(
+                env.HOME,
+                'Applications',
+                'Google Chrome.app',
+                'Contents',
+                'MacOS',
+                'Google Chrome',
+              ),
+          ].filter(Boolean)
+        : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/local/bin/google-chrome'];
+  return candidates.find((candidate) => exists(candidate)) || null;
+}
+export function browserLaunchCommand(
+  url,
+  { profile = '', platform = process.platform, env = process.env, chrome = findChrome(platform, env) } = {},
+) {
+  if (platform !== 'win32' && platform !== 'darwin' && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
+    throw new Error('No display');
+  }
+  if (profile && browserProfile.safeParse(profile).success && chrome) {
+    return { executable: chrome, args: [`--profile-directory=${profile}`, url], detached: true };
+  }
+  if (platform === 'win32') {
+    return {
+      executable: path.join(env.SystemRoot, 'System32', 'rundll32.exe'),
+      args: ['url.dll,FileProtocolHandler', url],
+      detached: false,
+    };
+  }
+  if (platform === 'darwin') {
+    return { executable: '/usr/bin/open', args: [url], detached: false };
+  }
+  return { executable: 'xdg-open', args: [url], detached: false };
+}
+export async function openBrowser(url, options = {}) {
   const env = trimmedEnv();
-  let executable,
-    args = [url];
-  if (process.platform === 'win32') {
-    executable = path.join(process.env.SystemRoot, 'System32', 'rundll32.exe');
-    args = ['url.dll,FileProtocolHandler', url];
-  } else if (process.platform === 'darwin') {
-    executable = '/usr/bin/open';
-  } else {
-    if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) throw new Error('No display');
-    executable = 'xdg-open';
+  if (process.platform !== 'win32' && process.platform !== 'darwin') {
     for (const name of [
       'DISPLAY',
       'WAYLAND_DISPLAY',
@@ -121,7 +212,24 @@ export async function openBrowser(url) {
     ])
       if (process.env[name]) env[name] = process.env[name];
   }
-  await promisify(execFile)(executable, args, {
+  const cmd = browserLaunchCommand(url, { profile: options?.profile || '', env: process.env });
+  if (cmd.detached) {
+    await new Promise((resolve, reject) => {
+      const child = spawn(cmd.executable, cmd.args, {
+        cwd: base,
+        env,
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.once('error', reject);
+      child.once('spawn', () => {
+        child.unref();
+        resolve();
+      });
+    });
+    return;
+  }
+  await promisify(execFile)(cmd.executable, cmd.args, {
     cwd: base,
     env,
     windowsHide: true,
@@ -168,10 +276,17 @@ async function openApp(options, signal) {
   return { status, panel: ['opened', 'reused'].includes(panel) ? panel : 'missing' };
 }
 export class Startup {
-  constructor(cfg, oneClick = false, run = openApp, browser = openBrowser) {
+  constructor(
+    cfg,
+    oneClick = false,
+    run = openApp,
+    browser = openBrowser,
+    listProfiles = listChromeProfiles,
+  ) {
     this.cfg = cfg;
     this.run = run;
     this.browser = browser;
+    this.listProfiles = listProfiles;
     this.tickets = new Map();
     this.controller = new AbortController();
     const file = optionsFile(cfg);
@@ -180,7 +295,10 @@ export class Startup {
       return v;
     });
     // Older profiles could force Antigravity on regular starts. The launcher now decides.
-    if (saved && typeof saved === 'object') delete saved.autoOpen;
+    if (saved && typeof saved === 'object') {
+      delete saved.autoOpen;
+      if (saved.browserProfile === undefined) saved.browserProfile = '';
+    }
     const parsed = saved ? schema.safeParse(saved) : null;
     this.options = parsed?.success ? parsed.data : { ...defaults, reconnect: oneClick };
     if ((!saved || !parsed?.success) && oneClick) save(file, this.options);
@@ -206,10 +324,13 @@ export class Startup {
     if (mode === 'antigravity') return this.open(true);
     // Never put the console's long-lived admin key on a browser command line.
     // Only the local console can redeem this short-lived, single-use fragment.
+    const browserOptions = this.options.browserProfile
+      ? { profile: this.options.browserProfile }
+      : undefined;
     const ticket = this.ticket();
     let consoleOpened = true;
     try {
-      await this.browser(`${this.cfg.admin}/#open=${ticket}`);
+      await this.browser(`${this.cfg.admin}/#open=${ticket}`, browserOptions);
     } catch {
       this.tickets.delete(ticket);
       consoleOpened = false;
@@ -217,7 +338,7 @@ export class Startup {
     let status = 'consoleOnly';
     if (this.options.openGemini) {
       try {
-        await this.browser('https://gemini.google.com/app');
+        await this.browser('https://gemini.google.com/app', browserOptions);
         status = 'browser';
       } catch {
         status = 'browserFailed';
@@ -240,6 +361,7 @@ export class Startup {
       options: this.options,
       status: this.status,
       installed: installed(),
+      browserProfiles: this.listProfiles(),
       identity: this.identity,
       pinned,
     };

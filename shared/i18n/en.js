@@ -164,6 +164,10 @@ export const en = {
   'startup.openGemini': 'Open Gemini at startup',
   'startup.openGeminiHint':
     'When off, open only the selected console: the web console in the default browser or the Orbit plugin in Antigravity.',
+  'startup.browserProfile': 'Chrome launch profile',
+  'startup.browserProfileDefault': 'System default browser',
+  'startup.browserProfileHint':
+    'Open one-click browser launches in a specific local Chrome profile to skip the profile picker. Falls back to the system default browser if Chrome is not found.',
   'startup.reuseTab': 'Prefer an existing Gemini tab',
   'startup.reuseTabHint': 'Check the address in the current window. Create a tab if none matches.',
   'startup.optional': 'Leave blank to keep the current project',

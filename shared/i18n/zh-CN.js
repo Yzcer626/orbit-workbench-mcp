@@ -153,6 +153,10 @@ export const zhCN = {
   'startup.openGemini': '启动时自动打开 Gemini',
   'startup.openGeminiHint':
     '关闭后只打开所选控制台：系统浏览器中的网页控制台，或 Antigravity 内的 Orbit 插件。',
+  'startup.browserProfile': 'Chrome 启动账户',
+  'startup.browserProfileDefault': '跟随系统默认浏览器',
+  'startup.browserProfileHint':
+    '浏览器一键启动时使用指定的本机 Chrome 配置文件，跳过启动时的账号选择页。未检测到 Chrome 时自动回退到系统默认浏览器。',
   'startup.reuseTab': '优先复用 Gemini 标签页',
   'startup.reuseTabHint': '在当前窗口核对地址，找不到时新建。',
   'startup.optional': '留空保持当前项目',

@@ -1,4 +1,17 @@
-import { t, el, button, row, pill, stack, flex, section, explain, controlGroup, help } from '../shared.js';
+import {
+  t,
+  el,
+  button,
+  row,
+  pill,
+  stack,
+  flex,
+  select,
+  section,
+  explain,
+  controlGroup,
+  help,
+} from '../shared.js';
 
 export function launcher(ctx) {
   const { status, options } = ctx.data.startup;
@@ -84,7 +97,7 @@ export function connection(ctx) {
   );
 }
 export function startupSettings(ctx) {
-  const { options, pinned, installed } = ctx.data.startup;
+  const { options, pinned, installed, browserProfiles = [] } = ctx.data.startup;
   async function save(input, key, value) {
     const prop = input.type === 'checkbox' ? 'checked' : 'value';
     input.disabled = true;
@@ -122,6 +135,17 @@ export function startupSettings(ctx) {
     };
     return row(explain(title, t('startup.' + key + 'Hint')), '', input);
   };
+  const profileChoices = [
+    ['', t('startup.browserProfileDefault')],
+    ...browserProfiles.map((profile) => [profile.id, profile.label]),
+  ];
+  if (options.browserProfile && !browserProfiles.some((p) => p.id === options.browserProfile)) {
+    profileChoices.push([options.browserProfile, options.browserProfile]);
+  }
+  const browserProfile = select(profileChoices, options.browserProfile || '', (value) =>
+    save(browserProfile, 'browserProfile', value),
+  );
+  browserProfile.setAttribute('aria-label', t('startup.browserProfile'));
   const project = el('input');
   project.value = options.projectName;
   project.maxLength = 100;
@@ -149,6 +173,7 @@ export function startupSettings(ctx) {
     ),
     toggle('reconnect'),
     toggle('openGemini'),
+    row(explain(t('startup.browserProfile'), t('startup.browserProfileHint')), '', browserProfile),
     section('app-settings', 'Antigravity App', [
       !installed && el('small', 'warn', t('launch.missing')),
       toggle('reuseTab'),
