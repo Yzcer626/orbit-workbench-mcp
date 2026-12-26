@@ -15,6 +15,7 @@ import {
   diff,
 } from '../shared.js';
 const reviewImageCache = new Map();
+const allowedImageMime = /^image\/(jpeg|png|webp|gif)$/;
 export function reviewList(ctx, items) {
   const { master, api, go, refresh } = ctx;
   return master(
@@ -54,33 +55,49 @@ export function reviewList(ctx, items) {
       if (r.failure) box.append(el('p', 'danger', t.message(r.failure)));
       if (r.output) box.append(pre(r.output));
       if (r.screenshot) {
-        const img = el('img');
-        img.alt = t('qa');
+        const slot = el('div', 'shot-slot');
+        box.append(slot);
         const key = `${ctx.data.projectId}:${r.id}`;
-        let src = reviewImageCache.get(key);
-        if (!src) {
-          const image = await api(`images/${r.id}`);
-          src = `data:${image.mimeType};base64,${image.data}`;
-          if (reviewImageCache.size >= 20) {
-            const oldest = reviewImageCache.keys().next().value;
-            if (oldest !== undefined) reviewImageCache.delete(oldest);
-          }
-          reviewImageCache.set(key, src);
+        const renderShot = (src) => {
+          const img = el('img');
+          img.alt = t('qa');
+          img.src = src;
+          const trigger = button(
+            img,
+            () => {
+              const full = el('img', 'shot-zoom');
+              full.alt = t('qa');
+              full.src = src;
+              ctx.dialog(t('qa'), full);
+            },
+            'shot-trigger',
+          );
+          trigger.title = t('zoomImage');
+          trigger.setAttribute('aria-label', t('zoomImage'));
+          slot.replaceChildren(trigger);
+        };
+        const cached = reviewImageCache.get(key);
+        if (cached) {
+          reviewImageCache.delete(key);
+          reviewImageCache.set(key, cached);
+          renderShot(cached);
+        } else {
+          void api(`images/${r.id}`)
+            .then((image) => {
+              if (!slot.isConnected) return;
+              if (!allowedImageMime.test(image?.mimeType) || typeof image?.data !== 'string') return;
+              const src = `data:${image.mimeType};base64,${image.data}`;
+              if (reviewImageCache.size >= 20) {
+                const oldest = reviewImageCache.keys().next().value;
+                if (oldest !== undefined) reviewImageCache.delete(oldest);
+              }
+              reviewImageCache.set(key, src);
+              renderShot(src);
+            })
+            .catch(() => {
+              /* Do not block review actions if a screenshot fails to load. */
+            });
         }
-        img.src = src;
-        const trigger = button(
-          img,
-          () => {
-            const full = el('img', 'shot-zoom');
-            full.alt = t('qa');
-            full.src = src;
-            ctx.dialog(t('qa'), full);
-          },
-          'shot-trigger',
-        );
-        trigger.title = t('zoomImage');
-        trigger.setAttribute('aria-label', t('zoomImage'));
-        box.append(trigger);
       }
       if (r.status === 'pending') {
         const decide = async (action) => {

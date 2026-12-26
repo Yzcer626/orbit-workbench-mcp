@@ -108,9 +108,14 @@ export function settings(ctx) {
         button(
           t('doctor'),
           async () => {
-            ctx.dialog(t('doctor'), hint(t('checking')));
-            const result = await ctx.api('diagnostics');
-            if (modal.open) ctx.dialog(t('doctor'), pre(t.details(result)));
+            const waiting = hint(t('checking'));
+            ctx.dialog(t('doctor'), waiting);
+            try {
+              const result = await ctx.api('diagnostics');
+              if (modal.open && waiting.isConnected) ctx.dialog(t('doctor'), pre(t.details(result)));
+            } catch (e) {
+              if (modal.open && waiting.isConnected) ctx.error(e);
+            }
           },
           'outline',
         ),

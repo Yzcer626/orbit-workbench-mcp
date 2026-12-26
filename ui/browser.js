@@ -10,6 +10,7 @@ if (fragment.startsWith('open=')) {
       method: 'POST',
       headers: { 'x-orbit-ticket': fragment.slice(5) },
       redirect: 'error',
+      signal: AbortSignal.timeout(15000),
     });
     if (res.ok) key = (await res.json()).key;
   } catch {
@@ -29,10 +30,20 @@ async function api(path, data, locale, projectId) {
     },
     body: JSON.stringify(data),
     redirect: 'error',
+    signal: AbortSignal.timeout(15000),
   });
   if (res.status === 401) throw new Error(t('reopenConsole'));
-  const result = await res.json();
-  if (!res.ok) throw new Error(result.error || res.statusText);
+  const raw = await res.text();
+  let result = null;
+  if (raw) {
+    try {
+      result = JSON.parse(raw);
+    } catch {
+      result = null;
+    }
+  }
+  if (!res.ok) throw new Error(result?.error || res.statusText || `HTTP ${res.status}`);
+  if (result === null) throw new Error('Invalid server response');
   return result;
 }
 

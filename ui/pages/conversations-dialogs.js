@@ -183,6 +183,7 @@ export function openForkDialog(helpers, item, turn) {
                 adminPort: Number(admin.value),
                 mcpPort: Number(mcp.value),
               });
+              ctx.close();
               await refresh();
               ctx.go('reviews', r.id);
             },
@@ -252,6 +253,8 @@ export function openConversationActionsDialog(helpers, item) {
   dialog(item.title, hint(t('conversationActionsHint')), body);
 }
 
+let previewSerial = 0;
+
 export async function openPreviewDialog(
   helpers,
   c,
@@ -261,9 +264,11 @@ export async function openPreviewDialog(
   notes = [],
   target = helpers.ctx.session,
 ) {
+  const req = ++previewSerial;
   const { ctx, call, params } = helpers;
   const { dialog, close, refresh, data } = ctx;
   await call('update', { id: c.id, turn });
+  if (req !== previewSerial) return;
   const snapshot = await call('preview', {
     ...params(c, turn),
     compact,
@@ -271,6 +276,7 @@ export async function openPreviewDialog(
     notes,
     session: target,
   });
+  if (req !== previewSerial) return;
   const { id: previewId, session, digest, body, range } = snapshot;
   const actions = stack();
   actions.id = 'handoff-actions';
@@ -311,17 +317,23 @@ export async function openPreviewDialog(
       box.checked = notes.includes(a.id);
       return { id: a.id, box, node: el('label', 'flex', box, t.value('kind', a.kind) + ' · ' + a.title) };
     });
-  const refreshPreview = (short = compact) => {
-    for (const box of [useContext, ...selected.map((s) => s.box)]) box.disabled = true;
-    return openPreviewDialog(
-      helpers,
-      c,
-      turn,
-      short,
-      useContext.checked,
-      selected.filter((s) => s.box.checked).map((s) => s.id),
-      session,
-    );
+  const boxes = [useContext, ...selected.map((s) => s.box)];
+  const refreshPreview = async (short = compact) => {
+    for (const box of boxes) box.disabled = true;
+    try {
+      await openPreviewDialog(
+        helpers,
+        c,
+        turn,
+        short,
+        useContext.checked,
+        selected.filter((s) => s.box.checked).map((s) => s.id),
+        session,
+      );
+    } catch (e) {
+      for (const box of boxes) box.disabled = false;
+      ctx.error(e);
+    }
   };
   useContext.onchange = () => void refreshPreview();
   for (const s of selected) s.box.onchange = () => void refreshPreview();

@@ -47,19 +47,19 @@ function workspacePathInput({ api, close }, active, confirmFolder) {
     feedback('');
     timer = folder.value.trim() && !e.isComposing ? setTimeout(validate, 350) : null;
   };
-  folder.onblur = () => {
+  const cancel = button(t('cancel'), () => {
+    clearTimeout(timer);
+    timer = null;
+    close();
+  });
+  folder.onblur = (e) => {
+    if (e.relatedTarget === cancel) return;
     if (timer) validate();
   };
   folder.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.isComposing) validate(true);
   };
-  return el(
-    'div',
-    'workspace-input',
-    field(t('workspacePath'), folder),
-    status,
-    flex(open, button(t('cancel'), close)),
-  );
+  return el('div', 'workspace-input', field(t('workspacePath'), folder), status, flex(open, cancel));
 }
 export async function workspacePicker(ctx, suggested = undefined) {
   const { data: state, platform, confirm: confirmAction, dialog, api, error, close, refresh } = ctx;

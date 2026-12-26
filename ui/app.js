@@ -101,15 +101,20 @@ function toast(text, cls = '') {
   $('toast').textContent = text;
   toastTimer = setTimeout(() => ($('toast').hidden = true), 5000);
 }
+function errorMessage(e) {
+  if (e && typeof e === 'object' && 'message' in e && e.message != null) return String(e.message);
+  return String(e ?? 'Unknown error');
+}
 function error(e) {
+  const text = t.message(errorMessage(e));
   if (modal.open) {
     $('problem')?.remove();
-    const msg = el('p', 'danger', t.message(e.message));
+    const msg = el('p', 'danger', text);
     msg.id = 'problem';
     msg.role = 'alert';
     $('detail').prepend(msg);
     modal.scrollTop = 0;
-  } else toast(t.message(e.message), 'danger');
+  } else toast(text, 'danger');
 }
 window.addEventListener('orbit-error', (e) => {
   if (e instanceof CustomEvent) error(e.detail);
@@ -479,7 +484,10 @@ async function refresh(force = false) {
     setLive(t('connected'));
     chrome();
     const selection = document.getSelection();
-    const selecting = !force && !!selection?.toString() && $('content').contains(selection.anchorNode);
+    const selecting =
+      !force &&
+      !!selection?.toString() &&
+      ($('content').contains(selection.anchorNode) || $('content').contains(selection.focusNode));
     const shouldRender =
       force ||
       pendingRender ||
@@ -497,6 +505,7 @@ async function refresh(force = false) {
     const live = document.querySelector('pre[data-job]');
     if (live?.getClientRects().length && !changed && !document.getSelection()?.toString()) {
       const { log } = await api('jobs/' + live.getAttribute('data-job'));
+      if (n !== serial || !live.isConnected) return;
       if (log && log !== live.textContent) {
         const follow = live.scrollHeight - live.scrollTop <= live.clientHeight + 8;
         live.textContent = log;
@@ -506,7 +515,7 @@ async function refresh(force = false) {
     if ($('handoff-actions')) $('handoff-actions').dispatchEvent(new Event('sync'));
   } catch (e) {
     if (n !== serial || (platform.embedded && !state)) return;
-    $('offline').textContent = t.message(e.message);
+    $('offline').textContent = t.message(errorMessage(e));
     $('offline').hidden = false;
     setLive(t('offline'), 'lost');
   }
@@ -563,8 +572,19 @@ function resetConsole() {
   }
 }
 let poll;
+let polling = false;
+const pollTick = () => {
+  if (document.hidden || polling) return;
+  polling = true;
+  refresh().finally(() => {
+    polling = false;
+  });
+};
 if (platform.embedded) platform.start(refresh, resetConsole);
 else {
   await refresh(true);
-  poll = setInterval(() => refresh(), 2400);
+  poll = setInterval(pollTick, 2400);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollTick();
+  });
 }
