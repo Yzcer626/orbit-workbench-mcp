@@ -217,22 +217,26 @@ export function openConversationActionsDialog(helpers, item) {
       button(item.archived ? t('unarchive') : t('archive'), () => update({ archived: !item.archived })),
     ),
   );
-  if (item.host === 'orbit') {
-    const user = el('textarea'),
-      assistant = el('textarea');
+  if (item.host === 'orbit' || item.host === 'ai') {
+    if (item.host === 'orbit') {
+      const user = el('textarea'),
+        assistant = el('textarea');
+      body.append(
+        group(t('appendMessages'), [
+          field(t('role.user'), user),
+          field(t('geminiWeb'), assistant),
+          button(
+            t('saveBranch'),
+            async () => {
+              await call('append', { id: item.id, user: user.value, assistant: assistant.value });
+              await open(item.id);
+            },
+            'outline',
+          ),
+        ]),
+      );
+    }
     body.append(
-      group(t('appendMessages'), [
-        field(t('role.user'), user),
-        field(t('geminiWeb'), assistant),
-        button(
-          t('saveBranch'),
-          async () => {
-            await call('append', { id: item.id, user: user.value, assistant: assistant.value });
-            await open(item.id);
-          },
-          'outline',
-        ),
-      ]),
       button(
         t('removeBranch'),
         () =>
@@ -310,12 +314,12 @@ export async function openPreviewDialog(
   sync();
   const useContext = chatCheck();
   useContext.checked = context;
-  const selected = data.artifacts
+  const selected = [...(data.workspaceNotes || []), ...(data.globalNotes || [])]
     .filter((a) => a.status !== 'archived')
     .map((a) => {
       const box = chatCheck();
       box.checked = notes.includes(a.id);
-      return { id: a.id, box, node: el('label', 'flex', box, t.value('kind', a.kind) + ' · ' + a.title) };
+      return { id: a.id, box, node: el('label', 'flex', box, a.title) };
     });
   const boxes = [useContext, ...selected.map((s) => s.box)];
   const refreshPreview = async (short = compact) => {

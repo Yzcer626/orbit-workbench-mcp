@@ -5,19 +5,21 @@ import {
   stack,
   flex,
   hint,
+  explain,
   label,
   row,
   pill,
   empty,
   pre,
-  select,
   field,
+  group,
+  controlGroup,
   modes,
   dateTime,
   reviewTitle,
 } from '../shared.js';
 const noteBodyCache = new Map();
-const noteKinds = ['plan', 'tasks', 'memory', 'report'];
+let noteScope = 'workspace';
 function activityTitle(a) {
   const action = t.value('status', t.value('event', a.event));
   let subject = t.value('kind', a.kind);
@@ -28,15 +30,15 @@ function activityTitle(a) {
 }
 export function historyViews(ctx) {
   const { api, master, copy, refresh, close, go, dialog, toast, confirm: confirmAction } = ctx;
-  async function loadNoteBody(a) {
-    const key = `${ctx.data.projectId}:${a.id}:${a.version}`;
+  async function loadNoteBody(scope, a) {
+    const key = `${scope === 'global' ? 'global' : ctx.data.projectId}:${a.id}:${a.version}`;
     if (noteBodyCache.has(key)) {
       const cached = noteBodyCache.get(key);
       noteBodyCache.delete(key);
       noteBodyCache.set(key, cached);
       return cached;
     }
-    const { body } = await api('notes/' + a.id);
+    const { body } = await api(`notes/${scope}/${a.id}`);
     if (noteBodyCache.size >= 30) {
       const oldest = noteBodyCache.keys().next().value;
       if (oldest !== undefined) noteBodyCache.delete(oldest);
@@ -44,33 +46,34 @@ export function historyViews(ctx) {
     noteBodyCache.set(key, body);
     return body;
   }
-  function openEditNote(a, body) {
-    const kind = select(
-      noteKinds.map((k) => [k, t.value('kind', k)]),
-      a.kind,
-    );
-    const titleInput = el('input');
-    titleInput.value = a.title;
+  function openNoteEditor(scope, a = null, body = '') {
+    const titleInput = /** @type {HTMLInputElement} */ (el('input'));
+    titleInput.value = a ? a.title : '';
     titleInput.maxLength = 160;
-    const bodyInput = el('textarea');
+    const bodyInput = /** @type {HTMLTextAreaElement} */ (el('textarea'));
     bodyInput.value = body;
     bodyInput.rows = 12;
     bodyInput.maxLength = 32000;
     dialog(
-      t('editNote'),
-      field(t('noteKind'), kind),
+      t(a ? 'editNote' : 'newNote'),
       field(t('noteTitle'), titleInput),
       field(t('noteBody'), bodyInput),
       flex(
         button(
           t('saveNote'),
           async () => {
-            await api(`notes/${a.id}/update`, {
-              version: a.version,
-              kind: kind.value,
-              title: titleInput.value,
-              body: bodyInput.value,
-            });
+            if (a) {
+              await api(`notes/${scope}/${a.id}/update`, {
+                version: a.version,
+                title: titleInput.value,
+                body: bodyInput.value,
+              });
+            } else {
+              await api(`notes/${scope}`, {
+                title: titleInput.value,
+                body: bodyInput.value,
+              });
+            }
             close();
             toast(t('noteSaved'));
             await refresh(true);
@@ -81,20 +84,136 @@ export function historyViews(ctx) {
       ),
     );
   }
+  function prefToggle(key, labelKey, hintKey) {
+    const input = /** @type {HTMLInputElement} */ (el('input'));
+    input.type = 'checkbox';
+    input.checked = !!ctx.data.preferences?.[key];
+    input.onchange = async () => {
+      input.disabled = true;
+      try {
+        await api('preferences', { [key]: input.checked });
+        await refresh(true);
+      } catch (e) {
+        input.checked = !input.checked;
+        ctx.error(e);
+      } finally {
+        input.disabled = false;
+      }
+    };
+    return el('label', 'flex', input, explain(t(labelKey), t(hintKey)));
+  }
   return {
-    notes: () =>
-      master(
-        ctx.data.artifacts,
-        (a) =>
-          label(a.title, t.value('kind', a.kind) + (a.status === 'archived' ? ' · ' + t('archived') : '')),
+    memory: () => {
+      const mem = ctx.data.memory || {
+        body: '',
+        version: '',
+        at: null,
+        chars: 0,
+        maxChars: 4000,
+        snapshots: [],
+      };
+      const bodyInput = /** @type {HTMLTextAreaElement} */ (el('textarea'));
+      bodyInput.value = mem.body || '';
+      bodyInput.rows = 14;
+      bodyInput.maxLength = mem.maxChars || 4000;
+      bodyInput.placeholder = t('memoryPlaceholder');
+      const counter = hint(t('memoryChars', { count: bodyInput.value.length, max: mem.maxChars || 4000 }));
+      bodyInput.oninput = () => {
+        counter.textContent = t('memoryChars', {
+          count: bodyInput.value.length,
+          max: mem.maxChars || 4000,
+        });
+      };
+      const snapshots = mem.snapshots || [];
+      return el(
+        'div',
+        'stack control-page',
+        controlGroup(
+          'memory',
+          t('workspaceMemory'),
+          null,
+          flex(
+            prefToggle('memoryInject', 'memoryInject', 'memoryInjectHint'),
+            prefToggle('memoryAutoWrite', 'memoryAutoWrite', 'memoryAutoWriteHint'),
+          ),
+          bodyInput,
+          flex(
+            button(
+              t('saveNote'),
+              async () => {
+                await api('memory', { body: bodyInput.value, version: mem.version });
+                toast(t('memorySaved'));
+                await refresh(true);
+              },
+              'primary',
+            ),
+            copy(() => bodyInput.value),
+            counter,
+            mem.at && hint(dateTime(mem.at)),
+          ),
+        ),
+        snapshots.length > 0 &&
+          group(
+            t('memorySnapshots'),
+            snapshots.map((snap) =>
+              row(
+                snap.at ? dateTime(snap.at) : snap.version.slice(0, 8),
+                t('memoryChars', { count: snap.body.length, max: mem.maxChars || 4000 }),
+                button(
+                  t('rollbackSnapshot'),
+                  () =>
+                    confirmAction(
+                      t('confirmRollbackMemory'),
+                      t('rollbackMemoryHint'),
+                      async () => {
+                        await api('memory/rollback', { version: snap.version });
+                        close();
+                        toast(t('memoryRestored'));
+                        await refresh(true);
+                      },
+                      { action: t('rollbackSnapshot') },
+                    ),
+                  'outline',
+                ),
+              ),
+            ),
+          ),
+      );
+    },
+    notes: async () => {
+      const scope = noteScope === 'global' ? 'global' : 'workspace';
+      const items = scope === 'global' ? ctx.data.globalNotes || [] : ctx.data.workspaceNotes || [];
+      const toolbar = flex(
+        button(
+          t('workspaceNotes'),
+          () => {
+            noteScope = 'workspace';
+            return refresh(true);
+          },
+          scope === 'workspace' ? 'selected' : 'outline',
+        ),
+        button(
+          t('globalNotes'),
+          () => {
+            noteScope = 'global';
+            return refresh(true);
+          },
+          scope === 'global' ? 'selected' : 'outline',
+        ),
+        button(t('newNote'), () => openNoteEditor(scope), 'primary'),
+      );
+      if (!items.length) return stack(toolbar, empty(t('empty')));
+      const content = await master(
+        items,
+        (a) => label(a.title, dateTime(a.at) + (a.status === 'archived' ? ' · ' + t('archived') : '')),
         async (a) => {
-          const body = await loadNoteBody(a);
+          const body = await loadNoteBody(scope, a);
           const archived = a.status === 'archived';
-          const editBtn = button(t('editNote'), () => openEditNote(a, body), 'outline');
+          const editBtn = button(t('editNote'), () => openNoteEditor(scope, a, body), 'outline');
           const archiveBtn = button(
             t(archived ? 'unarchive' : 'archive'),
             async () => {
-              await api(`notes/${a.id}/archive`, { archived: !archived });
+              await api(`notes/${scope}/${a.id}/archive`, { archived: !archived });
               await refresh(true);
             },
             'outline',
@@ -106,8 +225,10 @@ export function historyViews(ctx) {
                 t('confirmDeleteNote'),
                 t('deleteNoteHint'),
                 async () => {
-                  await api(`notes/${a.id}/delete`, {});
-                  noteBodyCache.delete(`${ctx.data.projectId}:${a.id}:${a.version}`);
+                  await api(`notes/${scope}/${a.id}/delete`, {});
+                  noteBodyCache.delete(
+                    `${scope === 'global' ? 'global' : ctx.data.projectId}:${a.id}:${a.version}`,
+                  );
                   await refresh(true);
                 },
                 { subject: a.title, action: t('deleteNote'), danger: true },
@@ -116,12 +237,14 @@ export function historyViews(ctx) {
           );
           return stack(
             flex(el('h2', '', a.title), archived && pill(t('archived'))),
-            hint(dateTime(a.at) + ' · ' + t.value('kind', a.kind)),
+            hint(dateTime(a.at) + ' · ' + t(scope === 'global' ? 'globalNotes' : 'workspaceNotes')),
             pre(body),
             flex(copy(body), editBtn, archiveBtn, deleteBtn),
           );
         },
-      ),
+      );
+      return stack(toolbar, content);
+    },
     history: async () =>
       master(
         await api('checkpoints'),

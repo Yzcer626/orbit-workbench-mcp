@@ -78,6 +78,24 @@ export function settings(ctx) {
     };
     themes.append(el('label', '', input, el('span', '', t(value))));
   }
+  const prefToggle = (key, labelKey, hintKey) => {
+    const input = /** @type {HTMLInputElement} */ (el('input'));
+    input.type = 'checkbox';
+    input.checked = !!ctx.data.preferences?.[key];
+    input.onchange = async () => {
+      input.disabled = true;
+      try {
+        await ctx.api('preferences', { [key]: input.checked });
+        await ctx.refresh(true);
+      } catch (e) {
+        input.checked = !input.checked;
+        ctx.error(e);
+      } finally {
+        input.disabled = false;
+      }
+    };
+    return row(explain(t(labelKey), t(hintKey)), '', input);
+  };
   return el(
     'div',
     'stack control-page',
@@ -87,6 +105,18 @@ export function settings(ctx) {
       null,
       row(t('language'), '', language),
       row(t('theme'), '', themes),
+    ),
+    controlGroup(
+      'memory',
+      t('memorySettings'),
+      null,
+      prefToggle('memoryInject', 'memoryInject', 'memoryInjectHint'),
+      prefToggle('memoryAutoWrite', 'memoryAutoWrite', 'memoryAutoWriteHint'),
+      prefToggle(
+        'compressSavedConversations',
+        'compressSavedConversations',
+        'compressSavedConversationsHint',
+      ),
     ),
     ctx.data.startup && startupSettings(ctx),
     controlGroup(

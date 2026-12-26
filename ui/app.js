@@ -30,13 +30,15 @@ document.documentElement.dataset.theme = platform.preferences?.getItem('theme') 
 // Preserve page keys so existing sessions can reopen nested views directly.
 const tabs = {
   home: ['home', 'connect'],
-  chat: ['chat', 'notes'],
+  memory: ['memory', 'notes', 'chat'],
   reviews: ['reviews', 'pending', 'edits', 'commands', 'qa'],
   jobs: ['jobs', 'running', 'completed', 'failed'],
   history: ['history', 'activity'],
   settings: ['settings'],
 };
 const tabLabels = {
+  memory: 'memory',
+  notes: 'notes',
   chat: 'conversationList',
   reviews: 'all',
   jobs: 'all',
@@ -333,6 +335,7 @@ const views = {
   ...historyViews(ctx),
 };
 const pageHelp = {
+  memory: 'memoryHint',
   chat: 'importPrivacy',
   reviews: 'separateReviews',
   jobs: 'jobsHint',
@@ -428,7 +431,7 @@ function chrome() {
   const count = state.reviews.filter((r) => r.status === 'pending').length;
   for (const [key, n] of [
     ['reviews', count],
-    ['chat', state.handoffs.length],
+    ['memory', state.handoffs.length],
     ['jobs', runningJobs().length],
   ]) {
     const b = $('nav').querySelector(`[data-tab=${key}]`);
@@ -492,7 +495,7 @@ async function refresh(force = false) {
       force ||
       pendingRender ||
       (tab === 'chat' && historyChanged && !modal.open) ||
-      (changed && !['chat', 'settings'].includes(tab));
+      (changed && !['chat', 'settings', 'memory'].includes(tab));
     if (shouldRender) {
       if (selecting) pendingRender = true;
       else {

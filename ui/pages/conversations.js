@@ -11,16 +11,18 @@ import {
 let opened = false,
   search = '',
   archived = false,
-  compare = false;
+  compare = false,
+  chatScope = 'workspace';
 export function resetConversations() {
   opened = archived = compare = false;
   search = '';
+  chatScope = 'workspace';
 }
 export async function conversations(ctx) {
   const { dialog, close, refresh } = ctx;
   const forkLabel = t('fork'),
     warning = t('historyOnly');
-  const call = (action, p = {}) => ctx.api('conversations/' + action, p);
+  const call = (action, p = {}) => ctx.api('conversations/' + action, { scope: chatScope, ...p });
   const list = await call('refresh');
   async function reload() {
     close();
@@ -47,19 +49,49 @@ export async function conversations(ctx) {
       opened = false;
     },
   };
-  const sourceActions = flex(
-    button(t('sources'), () => openSourcesDialog(helpers), 'outline', 'connect'),
-    help(t('sources'), t('sourcesHint')),
+  const scopeBar = flex(
+    button(
+      t('workspaceChats'),
+      () => {
+        chatScope = 'workspace';
+        opened = false;
+        return refresh(true);
+      },
+      chatScope === 'workspace' ? 'selected' : 'outline',
+    ),
+    button(
+      t('globalChats'),
+      () => {
+        chatScope = 'global';
+        opened = false;
+        return refresh(true);
+      },
+      chatScope === 'global' ? 'selected' : 'outline',
+    ),
   );
+  const sourceActions =
+    chatScope === 'workspace'
+      ? flex(
+          button(t('sources'), () => openSourcesDialog(helpers), 'outline', 'connect'),
+          help(t('sources'), t('sourcesHint')),
+        )
+      : flex();
   const problems = list.errors.map((e) => el('p', 'danger', t.message(e.error)));
   if (!list.items.length)
     return stack(
+      scopeBar,
       ...problems,
       el(
         'div',
         'empty stack',
-        t(list.sources.some((s) => s.activity) ? 'awaitActivity' : 'empty'),
-        sourceActions,
+        t(
+          chatScope === 'global'
+            ? 'noGlobalChats'
+            : list.sources.some((s) => s.activity)
+              ? 'awaitActivity'
+              : 'empty',
+        ),
+        chatScope === 'workspace' && sourceActions,
       ),
     );
   const query = chatInput(t('searchChat'), search);
@@ -111,7 +143,7 @@ export async function conversations(ctx) {
     renderItems();
   });
   if (archived || list.items.some((i) => i.archived)) sourceActions.append(toggle);
-  const sidebar = stack(sourceActions, query, ...problems, items);
+  const sidebar = stack(scopeBar, sourceActions, query, ...problems, items);
   if (!c) return sidebar;
   const preview = (turn) => openPreviewDialog(helpers, c, turn);
   function timeline(item, interactive) {
@@ -122,11 +154,20 @@ export async function conversations(ctx) {
           'message',
           hint(`#${i + 1} · ${turn.complete ? t('complete') : t('incomplete')}`),
         );
-        for (const m of turn.messages)
-          block.append(
-            el('b', m.role, `${t.value('role', m.role)} · ${m.at || ''}`),
-            el('p', '', t.transcript(m)),
-          );
+        for (const m of turn.messages) {
+          block.append(el('b', m.role, `${t.value('role', m.role)} · ${m.at || ''}`));
+          if (m.role === 'tool' && Array.isArray(m.calls) && m.calls.length) {
+            block.append(
+              pre(
+                m.calls
+                  .map((tc) => [tc.name, tc.target, tc.status, tc.summary].filter(Boolean).join(' · '))
+                  .join('\n'),
+              ),
+            );
+          } else {
+            block.append(el('p', '', t.transcript(m)));
+          }
+        }
         if (interactive && turn.complete)
           block.append(
             flex(

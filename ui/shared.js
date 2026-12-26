@@ -13,6 +13,7 @@ setLocale(document.documentElement.lang);
 const symbols = {
   folder: 'M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20',
   home: 'M3 11 12 3l9 8m-16-2v12h5v-7h4v7h5V9',
+  memory: 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 0-3 3V4z M8 8h7M8 12h7',
   chat: 'M3 4h18v13H9l-6 4z M7 9h10M7 13h6',
   reviews: 'M4 3h16v18H4z M8 8h8m-8 4h4m-4 4h4m3-1 2 2 4-6',
   jobs: 'M6 4l13 8-13 8z',
