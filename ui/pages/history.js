@@ -132,24 +132,28 @@ export function historyViews(ctx) {
           'memory',
           t('workspaceMemory'),
           null,
-          flex(
-            prefToggle('memoryInject', 'memoryInject', 'memoryInjectHint'),
-            prefToggle('memoryAutoWrite', 'memoryAutoWrite', 'memoryAutoWriteHint'),
-          ),
-          bodyInput,
-          flex(
-            button(
-              t('saveNote'),
-              async () => {
-                await api('memory', { body: bodyInput.value, version: mem.version });
-                toast(t('memorySaved'));
-                await refresh(true);
-              },
-              'primary',
+          el(
+            'div',
+            'stack',
+            flex(
+              prefToggle('memoryInject', 'memoryInject', 'memoryInjectHint'),
+              prefToggle('memoryAutoWrite', 'memoryAutoWrite', 'memoryAutoWriteHint'),
             ),
-            copy(() => bodyInput.value),
-            counter,
-            mem.at && hint(dateTime(mem.at)),
+            bodyInput,
+            flex(
+              button(
+                t('saveNote'),
+                async () => {
+                  await api('memory', { body: bodyInput.value, version: mem.version });
+                  toast(t('memorySaved'));
+                  await refresh(true);
+                },
+                'primary',
+              ),
+              copy(() => bodyInput.value),
+              counter,
+              mem.at && hint(dateTime(mem.at)),
+            ),
           ),
         ),
         snapshots.length > 0 &&

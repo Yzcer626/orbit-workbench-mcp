@@ -146,7 +146,7 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
     await page.keyboard.press('Enter');
     const menu = page.getByRole('menu');
     await menu.waitFor();
-    assert.equal(await page.getByRole('menuitemradio').count(), 3);
+    assert.equal(await page.getByRole('menuitemradio').count(), 4);
     assert.match(await menu.textContent(), /全局权限预设/);
     assert.match(await page.locator('[aria-checked=true]').textContent(), /极速模式/);
     if (process.env.ORBIT_VISUAL_TEST === '1') {
@@ -223,8 +223,9 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
         for (const [tab, child] of [
           ['home'],
           ['home', en ? 'Connections' : '连接客户端'],
-          ['chat'],
-          ['chat', en ? 'Notes & reports' : '笔记与报告'],
+          ['memory'],
+          ['memory', en ? 'Notes' : '笔记'],
+          ['memory', en ? 'Conversations' : '会话'],
           ['reviews'],
           ['reviews', en ? 'Browser QA' : '浏览器测试'],
           ['jobs'],
@@ -279,7 +280,7 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
     await page.getByRole('button', { name: 'About MCP auto-reconnect' }).hover();
     assert.match(await page.getByRole('tooltip').innerText(), /after a restart/);
     await page.locator('[data-tab=memory]').click();
-    await page.locator('.subnav').getByRole('button', { name: 'Sessions', exact: true }).click();
+    await page.locator('.subnav').getByRole('button', { name: 'Conversations', exact: true }).click();
     await page.getByText(/Forked from/).waitFor();
     await page.getByText('Continue in Gemini Web', { exact: false }).click();
     await page.getByText(/Untrusted historical reference/).waitFor();
