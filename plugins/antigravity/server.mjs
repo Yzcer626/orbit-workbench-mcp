@@ -35,6 +35,7 @@ export function documentHtml() {
     'shared/i18n/index.js',
     'ui/shared.js',
     'ui/pages/startup.js',
+    'ui/pages/directory-grants.js',
     'ui/pages/settings.js',
     'ui/pages/conversations-dialogs.js',
     'ui/pages/conversations.js',

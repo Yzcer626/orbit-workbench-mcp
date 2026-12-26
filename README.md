@@ -73,7 +73,7 @@ npm run browser
 
 ## 开发与测试
 
-- **使用指南**：[启动与停止](docs/getting-started.md) · [Antigravity 与会话交接](docs/antigravity.md) · [配置与升级](docs/configuration.md) · [35 个 MCP 工具](docs/mcp-tools.md)
+- **使用指南**：[启动与停止](docs/getting-started.md) · [Antigravity 与会话交接](docs/antigravity.md) · [配置与升级](docs/configuration.md) · [36 个 MCP 工具](docs/mcp-tools.md)
 - **参与开发**：[贡献指南](CONTRIBUTING.md) · [架构](docs/development/architecture.md) · [测试](docs/development/testing.md) · [变更记录](CHANGELOG.md)
 
 Orbit 是独立项目，不是 Google 产品或模型代理。它不替换模型、转移额度、代为登录或自动调度原生 Agent。工具调用与图像展示取决于客户端。请勿把命令或浏览器测试当作运行恶意代码的安全沙盒。

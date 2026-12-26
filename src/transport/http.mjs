@@ -259,6 +259,23 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
     auth.w.updatePolicy(req.body);
     res.json({ ok: true });
   });
+  app.get('/api/directory-grants', (req, res) => {
+    if (req.panelView) return res.sendStatus(403);
+    res.json({ grants: auth.w.directoryGrants.list() });
+  });
+  app.post('/api/directory-grants', (req, res) => {
+    if (req.panelView) return res.sendStatus(403);
+    const { root, label, scopes, ttlMinutes } = req.body || {};
+    res.status(201).json({ grant: auth.w.directoryGrants.create({ root, label, scopes, ttlMinutes }) });
+  });
+  app.post('/api/directory-grants/:id/revoke', (req, res) => {
+    if (req.panelView) return res.sendStatus(403);
+    res.json(auth.w.directoryGrants.revoke(req.params.id, 'revoked'));
+  });
+  app.delete('/api/directory-grants/:id', (req, res) => {
+    if (req.panelView) return res.sendStatus(403);
+    res.json(auth.w.directoryGrants.revoke(req.params.id, 'revoked'));
+  });
   app.post('/api/conversations/:action', async (req, res) =>
     res.json(await auth.w.conversation(req.params.action, { ...req.body, locale: req.orbitLocale })),
   );
@@ -381,6 +398,7 @@ export async function serve(
     try {
       auth.prune();
       spaces.panel.prune();
+      auth.w.directoryGrants.prune();
     } catch {
       console.error('Orbit:', translator(preferredLocale(w.cfg.storage))('error.policyState'));
     }

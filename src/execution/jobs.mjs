@@ -21,6 +21,7 @@ export const commandLine = z
 export const jobInput = z.strictObject({
   command: commandLine,
   timeoutSec: z.number().int().min(1).max(14400).default(180),
+  grantId: z.string().uuid().optional(),
 });
 export const commandShell = windows ? 'cmd.exe' : '/bin/sh';
 // Keep arguments out of persistent events, conversation evidence and shared status summaries.
@@ -64,7 +65,7 @@ export class Jobs {
     this.sandbox = sandbox;
     this.jobs = new Map();
   }
-  async start({ command, timeoutSec }, { session, branch, decision, parent }) {
+  async start({ command, timeoutSec }, { session, branch, decision, parent, cwd, grantId }) {
     ensure(this.list().filter((j) => j.status === 'running').length < 4, 'At most four jobs can run');
     const sandboxed = isolatedMode(decision.mode);
     const network = decision.mode === 'workspace';
@@ -80,7 +81,7 @@ export class Jobs {
         : this.sandbox.wrap(spec, { network });
     } else invocation = shellInvocation(command);
     // Do not run an already prepared invocation under a different policy.
-    this.gate.authorize(session, decision.mode);
+    this.gate.authorize(session, decision.mode, grantId);
     const job = {
       id: uid(),
       name: commandName(command),
@@ -88,6 +89,8 @@ export class Jobs {
       session,
       branch,
       parent,
+      ...(grantId ? { grantId } : {}),
+      cwd: cwd || this.cfg.root,
       decision: { ...decision, sandboxed },
       at: now(),
       status: 'running',
@@ -114,7 +117,7 @@ export class Jobs {
       append(mode + ' · ' + source + ' · ' + reason + '\n', { decision: job.decision });
       const child = spawn(executable, args, {
         windowsVerbatimArguments: windows && !job.decision.sandboxed,
-        cwd: this.cfg.root,
+        cwd: job.cwd || this.cfg.root,
         env: trimmedEnv({ network: job.decision.mode === 'workspace' }),
         shell: false,
         windowsHide: true,
@@ -156,7 +159,7 @@ export class Jobs {
   list(local = false) {
     return [...this.jobs.values()]
       .reverse()
-      .map(({ id, name, command, at, ended, status, code, session, decision }) => ({
+      .map(({ id, name, command, at, ended, status, code, session, decision, grantId }) => ({
         id,
         name,
         at,
@@ -165,6 +168,7 @@ export class Jobs {
         code,
         session,
         decision,
+        ...(grantId ? { grantId } : {}),
         ...(local && { command, shell: decision.sandboxed ? '/bin/sh' : commandShell }),
       }));
   }
@@ -209,6 +213,13 @@ export class Jobs {
       }
     }
     return this.logs(id, 2);
+  }
+  async stopByGrant(grantId, reason = 'revoked') {
+    await Promise.allSettled(
+      [...this.jobs.values()]
+        .filter((j) => j.status === 'running' && j.grantId === grantId)
+        .map((j) => this.stop(j.id, reason)),
+    );
   }
   async close() {
     await Promise.allSettled(

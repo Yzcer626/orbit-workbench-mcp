@@ -1,5 +1,6 @@
 import { t, el, button, stack, explain, row, pill, badge, reviewTitle } from '../shared.js';
 import { launcher, connectionStatus } from './startup.js';
+import { directoryGrantsSection } from './directory-grants.js';
 export function dashboard(ctx) {
   const { data: state, go, runningJobs } = ctx;
   const p = ctx.permissions,
@@ -57,5 +58,6 @@ export function dashboard(ctx) {
         button(t('jobLogs'), () => go('jobs', j.id), 'outline'),
       ),
     ),
+    !ctx.platform.embedded && directoryGrantsSection(ctx),
   );
 }

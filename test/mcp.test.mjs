@@ -57,7 +57,7 @@ test('Streamable HTTP client → review → local approval → file → restore,
   const client = await connect(endpoint, value);
   t.after(() => client.close());
   const list = await client.listTools();
-  assert.equal(list.tools.length, 35);
+  assert.equal(list.tools.length, 36);
   assert.ok(list.tools.some((x) => x.name === 'propose_changes'));
   assert.equal((await client.listPrompts()).prompts.length, 3);
   assert.equal((await client.listResources()).resources[0].uri, 'orbit://project/info');

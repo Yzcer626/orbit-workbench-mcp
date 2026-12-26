@@ -8,6 +8,7 @@ import { redact } from './conversations/transcripts.mjs';
 import { WorkspaceMemory, NoteStore, MAX_MEMORY_CHARS } from './memory/store.mjs';
 import path from 'node:path';
 import { Workspace } from './workspace/workspace.mjs';
+import { DirectoryGrants } from './workspace/directory-grants.mjs';
 import {
   Jobs,
   planGit,
@@ -33,12 +34,26 @@ export class Workbench {
     this.openSession('console', 'Local Console');
     this.history = new Conversations(cfg);
     this.permissions = new Permissions(cfg);
+    this.directoryGrants = new DirectoryGrants(cfg, {
+      onRevoke: (entry, reason) => {
+        this.jobs.stopByGrant(entry.id, reason).catch(() => {});
+      },
+      onAudit: (event, id, kind, extra) => this.audit(event, id, kind, extra),
+    });
     this.jobs = new Jobs(
       cfg,
       {
-        authorize: (session, expectedMode) => {
+        authorize: (session, expectedMode, grantId) => {
           ensure(!this.closed && this.sessions.has(session), 'Session ended');
           this.checkConflict(session);
+          if (grantId) {
+            this.directoryGrants.resolveWorkspace(grantId, 'exec');
+            ensure(
+              !isolatedMode(this.permissions.resolve().mode),
+              'External directory exec is blocked in sandbox/workspace mode. Switch to review/turbo or use read/write scopes only.',
+            );
+            return;
+          }
           this.permissions.evaluate({ expectedMode });
         },
         finish: (job) => this.finish(job),
@@ -274,9 +289,22 @@ export class Workbench {
   }
   async read(name, input, session, handler) {
     ensure(!this.closed && this.sessions.has(session), 'Session ended');
+    if (input?.grantId) {
+      const resolved = this.directoryGrants.resolveWorkspace(input.grantId, 'read');
+      const mode = this.permissions.resolve().mode;
+      const result = await handler(input, mode, resolved.ws);
+      if (!this.closed) {
+        this.audit('done', uid(), 'read', {
+          session,
+          grantId: resolved.grant.id,
+          step: { kind: 'read', tool: name, status: 'done' },
+        });
+      }
+      return result;
+    }
     const { action, mode } = this.permissions.evaluate();
     if (action === 'run') {
-      const result = await handler(input, mode);
+      const result = await handler(input, mode, this.ws);
       const previous = this.activity[0];
       if (
         !this.closed &&
@@ -285,11 +313,52 @@ export class Workbench {
         this.audit('done', uid(), 'read', { session, step: { kind: 'read', tool: name, status: 'done' } });
       return result;
     }
-    return this.request('read', name, JSON.stringify(input, null, 2), () => handler(input, mode), session, {
-      expectedMode: mode,
-    });
+    return this.request(
+      'read',
+      name,
+      JSON.stringify(input, null, 2),
+      () => handler(input, mode, this.ws),
+      session,
+      { expectedMode: mode },
+    );
   }
-  propose({ title, operations, checkpoint, verifyCommand }, session = 'console', expectedMode) {
+  propose({ title, operations, checkpoint, verifyCommand, grantId }, session = 'console', expectedMode) {
+    if (grantId) {
+      ensure(!this.closed && this.sessions.has(session), 'Session ended');
+      ensure(!this.busy, 'Another change is executing. Retry shortly.');
+      const resolved = this.directoryGrants.resolveWorkspace(grantId, 'write');
+      const plan = checkpoint ? resolved.ws.undo(checkpoint) : resolved.ws.changes(operations);
+      if (verifyCommand !== undefined) commandLine.parse(verifyCommand);
+      const labels = {
+        restoreId: checkpoint,
+        importPath: operations?.[0]?.kind === 'image' ? operations[0].path : undefined,
+      };
+      this.busy = true;
+      let result;
+      try {
+        result = resolved.ws.apply(plan, title, labels);
+        this.audit('done', result.checkpoint, 'edit', { session, grantId: resolved.grant.id });
+      } finally {
+        this.busy = false;
+      }
+      if (!verifyCommand) {
+        return { status: 'done', result, diff: clip(plan.diff, 30000) };
+      }
+      return this.run({ command: verifyCommand, grantId }, session).then(
+        (cmd) => {
+          if (cmd?.result?.jobId) {
+            result.jobId = cmd.result.jobId;
+            result.verification = 'running';
+          }
+          return { status: 'done', result, diff: clip(plan.diff, 30000) };
+        },
+        (e) => {
+          result.verification = 'unverified';
+          result.verificationError = errorText(e);
+          return { status: 'done', result, diff: clip(plan.diff, 30000) };
+        },
+      );
+    }
     const { mode } = this.permissions.evaluate({ expectedMode });
     const plan = checkpoint ? this.ws.undo(checkpoint) : this.ws.changes(operations);
     if (verifyCommand !== undefined) commandLine.parse(verifyCommand);
@@ -393,6 +462,37 @@ export class Workbench {
     // Parse into a fresh object: subsequent edits to the caller's input cannot alter a pending command.
     const spec = jobInput.parse(input);
     const name = commandName(spec.command);
+    if (spec.grantId) {
+      const resolved = this.directoryGrants.resolveWorkspace(spec.grantId, 'exec');
+      const mode = this.permissions.resolve().mode;
+      ensure(
+        !isolatedMode(mode),
+        'External directory exec is blocked in sandbox/workspace mode. Switch to review/turbo or use read/write scopes only.',
+      );
+      const decision = {
+        mode,
+        source: 'grant',
+        action: 'run',
+        reason: 'Temporary directory grant',
+      };
+      this.audit('run', name, 'policy', { session, mode, source: 'grant', grantId: spec.grantId });
+      const { branch } = this.sessions.get(session);
+      const started = await this.jobs.start(spec, {
+        session,
+        branch,
+        decision,
+        parent: parentId,
+        cwd: resolved.ws.root,
+        grantId: spec.grantId,
+      });
+      this.audit('launch', started.jobId, name, {
+        session,
+        mode,
+        source: 'grant',
+        grantId: spec.grantId,
+      });
+      return { status: 'done', result: started };
+    }
     const decision = this.permissions.evaluate({ expectedMode });
     const { mode, action, source, reason } = decision;
     this.audit(action, name, 'policy', { session, mode, source, reason });
@@ -560,6 +660,7 @@ export class Workbench {
       conversationPolicy: {
         compress: prefs.compressSavedConversations,
       },
+      directoryGrants: this.directoryGrants.list(),
       workspaceNotes: this.listNotes('workspace'),
       globalNotes: this.listNotes('global'),
       review:
@@ -595,6 +696,7 @@ export class Workbench {
         compressSavedConversations: prefs.compressSavedConversations,
       },
       memory: this.readMemory(true),
+      directoryGrants: this.directoryGrants.list(),
       workspaceNotes: this.listNotes('workspace', { includeArchived: true }),
       globalNotes: this.listNotes('global', { includeArchived: true }),
       busy: this.busy,
@@ -607,6 +709,7 @@ export class Workbench {
     this.closed = true;
     this.controller.abort();
     this.history.cancel();
+    this.directoryGrants.revokeAll('workspace_closed');
     for (const r of this.reviews.values()) if (r.status === 'pending') this.reject(r, 'cancelled');
     await this.jobs.close();
   }
