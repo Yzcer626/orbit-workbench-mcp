@@ -64,9 +64,11 @@ export class Provider {
         if (this.clients.size >= 100) throw new InvalidClientMetadataError('Registration limit reached');
         if (
           client.token_endpoint_auth_method &&
-          !['client_secret_post', 'none'].includes(client.token_endpoint_auth_method)
+          !['client_secret_basic', 'client_secret_post', 'none'].includes(client.token_endpoint_auth_method)
         )
-          throw new InvalidClientMetadataError('Only client_secret_post and none are supported');
+          throw new InvalidClientMetadataError(
+            'Only client_secret_basic, client_secret_post and none are supported',
+          );
         const { client_id, redirect_uris, client_secret, client_secret_expires_at } = client;
         this.clients.set(client_id, {
           client_id,
@@ -429,7 +431,7 @@ export function mountAuth(app, provider) {
     });
     next();
   });
-  // Match SDK client_secret_post authentication against a verifier, not plaintext.
+  // Match SDK client_secret_basic and client_secret_post authentication against a verifier, not plaintext.
   // Both SDK routes parse the same non-inflated form; a supplied digest is hashed too.
   app.use(
     ['/token', '/revoke'],
@@ -437,6 +439,25 @@ export function mountAuth(app, provider) {
     (req, _res, next) => {
       if (typeof req.body?.client_secret === 'string')
         req.body.client_secret = hash(req.body.client_secret);
+      const auth = req.headers.authorization;
+      if (typeof auth === 'string' && /^Basic\s+/i.test(auth)) {
+        const decoded = Buffer.from(auth.replace(/^Basic\s+/i, '').trim(), 'base64').toString('utf8');
+        const sep = decoded.indexOf(':');
+        if (sep > 0 && !req.body?.client_secret) {
+          const formDecode = (part) => {
+            try {
+              return decodeURIComponent(part.replace(/\+/g, ' '));
+            } catch {
+              return part;
+            }
+          };
+          const id = formDecode(decoded.slice(0, sep));
+          const secret = formDecode(decoded.slice(sep + 1));
+          req.body = req.body && typeof req.body === 'object' ? req.body : {};
+          if (!req.body.client_id) req.body.client_id = id;
+          req.body.client_secret = hash(secret);
+        }
+      }
       next();
     },
   );

@@ -18,11 +18,11 @@ test('shell jobs validate input and support output, nonzero exit, timeout and st
     { command: 'echo ok', timeoutSec: 14401 },
     { command: 'echo ok', cwd: '..' },
   ]) {
-    assert.throws(() => w.run(input));
+    await assert.rejects(() => w.run(input));
   }
   assert.equal(w.reviews.size, 0);
   const approve = async (command, timeoutSec) => {
-    const review = w.run({ command, timeoutSec });
+    const review = await w.run({ command, timeoutSec });
     assert.equal(review.status, 'pending');
     return (await w.decide(review.id, true)).jobId;
   };

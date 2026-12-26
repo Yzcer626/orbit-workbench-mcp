@@ -1,7 +1,7 @@
 // The host can request a refresh, but cannot supply an approval, bind a
 // project or inject a console response through tool-result notifications.
 const gate = document.getElementById('gate');
-const shell = document.querySelector('.console');
+const shell = /** @type {HTMLElement} */ (document.querySelector('.console'));
 let nextId = 0,
   hostLocale = t.locale,
   lastIssue;
@@ -110,7 +110,7 @@ const platform = {
       ++nextId,
     );
   },
-  async api(path, data, locale) {
+  async api(path, data, locale, _projectId) {
     const current = panelLink;
     if (!current) throw Error(t('panelOffline'));
     let reply;

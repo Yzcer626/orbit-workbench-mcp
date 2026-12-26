@@ -3,16 +3,20 @@
 const utf8 = new TextEncoder();
 const curve = { name: 'ECDH', namedCurve: 'P-256' };
 function encode(bytes) {
-  if (bytes.toBase64) return bytes.toBase64();
-  if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+  const anyBytes = /** @type {any} */ (bytes);
+  if (anyBytes.toBase64) return anyBytes.toBase64();
+  const NodeBuffer = /** @type {any} */ (globalThis).Buffer;
+  if (typeof NodeBuffer !== 'undefined') return NodeBuffer.from(bytes).toString('base64');
   let text = '';
   for (let i = 0; i < bytes.length; i += 16384)
     text += String.fromCharCode(...bytes.subarray(i, i + 16384));
   return btoa(text);
 }
 function decode(text) {
-  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(text);
-  if (typeof Buffer !== 'undefined') return Buffer.from(text, 'base64');
+  const AnyUint8Array = /** @type {any} */ (Uint8Array);
+  if (AnyUint8Array.fromBase64) return AnyUint8Array.fromBase64(text);
+  const NodeBuffer = /** @type {any} */ (globalThis).Buffer;
+  if (typeof NodeBuffer !== 'undefined') return NodeBuffer.from(text, 'base64');
   return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 }
 export async function channel() {

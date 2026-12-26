@@ -19,7 +19,7 @@ test('one persistent global mode across projects and sessions; switching does no
   const other = new Workbench(configure({ ...raw, root }, storage));
   t.after(() => other.close());
   assert.equal(w.info().permissions.mode, 'review');
-  const pending = w.run(version, 'a');
+  const pending = await w.run(version, 'a');
   assert.equal(pending.status, 'pending');
   mode(other, 'turbo');
   assert.equal((await w.review(pending.id)).status, 'pending');
@@ -33,14 +33,14 @@ test('one persistent global mode across projects and sessions; switching does no
     [w, 'b'],
     [other, 'console'],
   ]) {
-    const result = workbench.run(version, session);
+    const result = await workbench.run(version, session);
     assert.equal(result.status, 'done');
     assert.equal((await workbench.jobs.logs(result.result.jobId, 5)).status, 'passed');
   }
   assert.equal(w.reviews.size, 1);
   mode(w, 'review');
-  assert.equal(other.run(version).status, 'pending');
-  assert.equal(w.run(version, 'b').status, 'pending');
+  assert.equal((await other.run(version)).status, 'pending');
+  assert.equal((await w.run(version, 'b')).status, 'pending');
   await other.close();
   w.endSession('a');
   assert.equal((await w.review(pending.id)).status, 'cancelled');
@@ -59,16 +59,16 @@ test('legacy presets, project overrides, trust and automatic modes cannot author
   assert.equal(cfg.workflows, undefined);
   assert.equal(w.info().recipes, undefined);
   assert.equal(w.state().recipes, undefined);
-  assert.equal(w.run(version).status, 'pending');
+  assert.equal((await w.run(version)).status, 'pending');
   save(path.join(storage, 'permissions.json'), { mode: 'turbo' });
   assert.equal(w.permissions.resolve().mode, 'review');
   save(path.join(storage, 'permissions.json'), 'auto');
-  assert.equal(w.run(version).status, 'pending');
+  assert.equal((await w.run(version)).status, 'pending');
   for (const scope of ['project', 'session', 'trust', 'rules']) {
     assert.throws(() => w.updatePolicy({ scope, mode: 'turbo', session: 'console' }));
   }
   assert.throws(() => mode(w, 'auto'));
-  assert.throws(() => w.run({ name: 'test' }));
+  await assert.rejects(() => w.run({ name: 'test' }));
   assert.equal(w.jobs.list().length, 0);
   await w.close();
 });
@@ -76,7 +76,7 @@ test('legacy presets, project overrides, trust and automatic modes cannot author
 test('each approval applies only to the exact submitted command and timeout', async (t) => {
   const { w, root, ws } = await fixture(t);
   const input = { command: `node -e "require('fs').writeFileSync('marker','approved')"`, timeoutSec: 15 };
-  const r = w.run(input);
+  const r = await w.run(input);
   const detail = JSON.parse(w.state().reviews[0].detail);
   assert.equal(detail.command, input.command);
   assert.equal(detail.timeoutSec, 15);
@@ -88,7 +88,7 @@ test('each approval applies only to the exact submitted command and timeout', as
   assert.equal((await w.jobs.logs(jobId, 5)).status, 'passed');
   assert.equal(ws.read('marker').text, 'approved');
   await assert.rejects(w.decide(r.id, true), /no longer pending/);
-  const repeat = w.run({ command: detail.command });
+  const repeat = await w.run({ command: detail.command });
   assert.equal(repeat.status, 'pending');
   await w.decide(repeat.id, false);
   assert.equal(w.jobs.list().length, 1);
@@ -135,7 +135,7 @@ test('approval is not widened on a mode change; automatic edits, verification an
   assert.equal((await w.review(pending.id)).status, 'pending');
   await w.decide(pending.id, false);
   assert.equal(ws.bytes('pending', true), null);
-  const done = propose('now');
+  const done = await propose('now');
   assert.equal(done.status, 'done');
   assert.equal(ws.read('now').text, 'ok');
   assert.equal((await w.jobs.logs(done.result.jobId, 5)).status, 'passed');
@@ -160,11 +160,11 @@ test('sandbox always confines commands, forbids external operations, and never f
   t.after(() => w.close());
   mode(w, 'sandbox');
   assert.equal(w.info().shell, '/bin/sh');
-  assert.throws(() => w.run(version), /sandbox is unavailable/);
+  await assert.rejects(() => w.run(version), /sandbox is unavailable/);
   assert.throws(() => w.browser({ url: 'http://127.0.0.1:4320' }), /outside the workspace/);
   await assert.rejects(w.git({ action: 'push' }), /outside the workspace/);
   await assert.rejects(w.conversation('worktree', {}), /outside the workspace/);
-  const edit = w.propose({
+  const edit = await w.propose({
     title: 'inside',
     operations: [{ kind: 'create', path: 'new', text: 'ok' }],
     verifyCommand: version.command,
@@ -190,27 +190,27 @@ test(
         ? '/mnt/' + outside[0].toLowerCase() + outside.slice(2).replaceAll('\\', '/')
         : outside;
     const command = `pwd && printf '%s' "hello sandbox" > local.txt && ! test -e /etc/passwd && ! test -e '${target}' && ! (echo changed > '${target}') && test ! -e /sys/class/net/eth0`;
-    const job = w.run({ command }).result.jobId;
+    const job = (await w.run({ command })).result.jobId;
     const result = await w.jobs.logs(job, 15);
     assert.equal(result.status, 'passed', result.log);
     assert.ok(result.decision.sandboxed);
     assert.match(result.log, /\/workspace/);
     assert.equal(w.ws.read('local.txt').text, 'hello sandbox');
     assert.equal(fs.readFileSync(outside, 'utf8'), 'original');
-    const git = w.run({
+    const git = await w.run({
       command: 'git init -b main && git config user.name Orbit && git config user.email test@example.org',
     });
     const init = await w.jobs.logs(git.result.jobId, 10);
     assert.equal(init.status, 'passed', init.log);
     const commit = await w.git({ action: 'commit', paths: ['local.txt'], message: 'Workspace commit' });
     assert.equal(commit.status, 'done', commit.error);
-    const timer = w.run({ command: 'sleep 2 && touch should-not-exist', timeoutSec: 1 });
+    const timer = await w.run({ command: 'sleep 2 && touch should-not-exist', timeoutSec: 1 });
     const stopped = await w.jobs.logs(timer.result.jobId, 6);
     assert.equal(stopped.status, 'timeout', stopped.log);
     await pause(1400);
     assert.equal(fs.existsSync(path.join(root, 'should-not-exist')), false);
     fs.linkSync(outside, path.join(root, 'alias'));
-    assert.throws(() => w.run({ command: 'echo changed > alias' }), /Links and special/);
+    await assert.rejects(() => w.run({ command: 'echo changed > alias' }), /Links and special/);
   },
 );
 
@@ -225,16 +225,16 @@ test('a switch back to review during launch prevents an automatic spawn', async 
     wrap: (invocation) => invocation,
   });
   t.after(() => other.close());
-  assert.throws(() => other.run(version), /Permissions changed/);
+  await assert.rejects(() => other.run(version), /Permissions changed/);
   assert.equal(other.jobs.list().length, 0);
 });
 
 test('readOnly is retired; duplicate services rejected even with different ports', async (t) => {
   const { w, cfg } = await fixture(t, { readOnly: true });
   assert.equal(cfg.readOnly, undefined);
-  assert.equal(w.run(version).status, 'pending');
+  assert.equal((await w.run(version)).status, 'pending');
   mode(w, 'turbo');
-  assert.equal((await w.jobs.logs(w.run(version).result.jobId, 5)).status, 'passed');
+  assert.equal((await w.jobs.logs((await w.run(version)).result.jobId, 5)).status, 'passed');
   const svc = await serve(w);
   t.after(() => svc.close());
   const other = new Workbench({ ...cfg, adminPort: await port(), mcpPort: await port() });
@@ -262,8 +262,8 @@ test('branch switches preserve global mode, cancel pending requests and handoffs
   assert.equal(w.history.previews.size, 0);
   assert.equal(w.permissions.resolve().mode, 'turbo');
   assert.equal((await w.review(review.id)).status, 'cancelled');
-  const job = w.run(wait, session).result.jobId;
-  assert.throws(() => w.run(wait, 'console'), /Shared workspace/);
+  const job = (await w.run(wait, session)).result.jobId;
+  await assert.rejects(() => w.run(wait, 'console'), /Shared workspace/);
   assert.throws(() => w.bind(session, first.id), /Stop active/);
   await w.jobs.stop(job);
   assert.equal(w.history.get(fork.id).evidence.at(-1).status, 'stopped');
@@ -311,7 +311,7 @@ test('workspace mode confines commands with network enabled, never falls back, a
   mode(unavailable, 'workspace');
   assert.equal(unavailable.info().shell, '/bin/sh');
   assert.match(unavailable.info().sandbox, /bubblewrap · network$/);
-  assert.throws(() => unavailable.run(version), /sandbox is unavailable/);
+  await assert.rejects(() => unavailable.run(version), /sandbox is unavailable/);
   assert.deepEqual(calls, [['probe', { network: true }]]);
   assert.deepEqual(unavailable.permissions.evaluate({ external: true }), {
     mode: 'workspace',
@@ -319,7 +319,7 @@ test('workspace mode confines commands with network enabled, never falls back, a
     action: 'run',
     reason: 'Workspace files and commands only',
   });
-  const edit = unavailable.propose({
+  const edit = await unavailable.propose({
     title: 'workspace-write',
     operations: [{ kind: 'create', path: 'note.txt', text: 'ok' }],
     verifyCommand: version.command,
@@ -340,7 +340,7 @@ test('workspace mode confines commands with network enabled, never falls back, a
     },
   });
   t.after(() => available.close());
-  const started = available.run({ command: 'echo hi' });
+  const started = await available.run({ command: 'echo hi' });
   assert.equal(started.status, 'done');
   const log = await available.jobs.logs(started.result.jobId, 5);
   assert.equal(log.status, 'passed', log.log);
@@ -372,7 +372,7 @@ test(
         ? '/mnt/' + outside[0].toLowerCase() + outside.slice(2).replaceAll('\\', '/')
         : outside;
     const command = `pwd && printf '%s' "hello workspace" > local.txt && ! test -e /etc/passwd && ! test -e '${target}' && ! (echo changed > '${target}') && test -e /etc/resolv.conf`;
-    const job = w.run({ command }).result.jobId;
+    const job = (await w.run({ command })).result.jobId;
     const result = await w.jobs.logs(job, 15);
     assert.equal(result.status, 'passed', result.log);
     assert.ok(result.decision.sandboxed);

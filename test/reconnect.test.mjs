@@ -31,17 +31,19 @@ async function run(t, cfg, oneClick = false) {
   };
   return { ...service, admin, w };
 }
-async function pair(cfg, admin, confidential = true) {
+async function pair(cfg, admin, confidential = true, authMethod = null) {
   await admin('auth/oauth', { oauthEnabled: true });
   const url = origin(cfg),
     redirect_uri = 'https://oauth-redirect.googleusercontent.com/a/orbit-reconnect';
+  const method = authMethod || (confidential ? 'client_secret_post' : 'none');
+  const isConfidential = method !== 'none';
   const registered = await fetch(url + '/register', {
     method: 'POST',
     headers: { connection: 'close', 'content-type': 'application/json' },
     body: JSON.stringify({
       client_name: 'Not persisted',
       redirect_uris: [redirect_uri],
-      token_endpoint_auth_method: confidential ? 'client_secret_post' : 'none',
+      token_endpoint_auth_method: method,
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
     }),
@@ -49,9 +51,9 @@ async function pair(cfg, admin, confidential = true) {
   assert.equal(registered.status, 201);
   const { client_id, client_secret, client_secret_expires_at, client_id_issued_at } =
     await registered.json();
-  if (confidential) assert.equal(client_secret_expires_at - client_id_issued_at, 365 * 86400);
+  if (isConfidential) assert.equal(client_secret_expires_at - client_id_issued_at, 365 * 86400);
   else assert.equal(client_secret_expires_at, undefined);
-  assert.equal(!!client_secret, confidential);
+  assert.equal(!!client_secret, isConfidential);
   const verifier = token(),
     resource = readEndpoint(cfg).endpoint;
   const query = new URLSearchParams({
@@ -67,7 +69,7 @@ async function pair(cfg, admin, confidential = true) {
     await fetch(url + '/authorize?' + query, { headers: { connection: 'close' } })
   ).text();
   assert.match(html, /重启后恢复/);
-  assert.match(html, confidential ? /90 天.*365 天/ : /30 天/);
+  assert.match(html, isConfidential ? /90 天.*365 天/ : /30 天/);
   const nonce = html.match(/name="nonce" value="([\w-]+)"/)[1];
   const { value } = await admin('auth/pair', {});
   const consent = await fetch(url + '/consent', {
@@ -78,12 +80,23 @@ async function pair(cfg, admin, confidential = true) {
   });
   assert.equal(consent.status, 303);
   const code = new URL(consent.headers.get('location')).searchParams.get('code');
-  const post = (route, body) =>
-    fetch(url + '/' + route, {
+  const post = (route, body) => {
+    if (method === 'client_secret_basic') {
+      const basic = Buffer.from(
+        `${encodeURIComponent(client_id)}:${encodeURIComponent(client_secret)}`,
+      ).toString('base64');
+      return fetch(url + '/' + route, {
+        method: 'POST',
+        headers: { connection: 'close', authorization: `Basic ${basic}` },
+        body: new URLSearchParams(body),
+      });
+    }
+    return fetch(url + '/' + route, {
       method: 'POST',
       headers: { connection: 'close' },
-      body: new URLSearchParams({ client_id, ...(confidential ? { client_secret } : {}), ...body }),
+      body: new URLSearchParams({ client_id, ...(isConfidential ? { client_secret } : {}), ...body }),
     });
+  };
   const grant = await post('token', {
     grant_type: 'authorization_code',
     code,
@@ -434,21 +447,18 @@ test('upgrading an old read-only grant requires reauthorization instead of widen
   await unauthorized(next, local.value);
 });
 
-test('DCR rejects client_secret_basic and enforces per-grant access and spent refresh caps', async (t) => {
+test('DCR supports client_secret_basic and enforces per-grant access and spent refresh caps', async (t) => {
   const { cfg } = await fixture(t, remote);
   const svc = await run(t, cfg, true);
-  await svc.admin('auth/oauth', { oauthEnabled: true });
-  const bad = await fetch(origin(cfg) + '/register', {
-    method: 'POST',
-    headers: { connection: 'close', 'content-type': 'application/json' },
-    body: JSON.stringify({
-      redirect_uris: ['https://oauth-redirect.googleusercontent.com/a/orbit-basic'],
-      token_endpoint_auth_method: 'client_secret_basic',
-      grant_types: ['authorization_code', 'refresh_token'],
-      response_types: ['code'],
-    }),
-  });
-  assert.equal(bad.status, 400);
+  const basic = await pair(cfg, svc.admin, true, 'client_secret_basic');
+  await call(cfg, basic.access_token);
+  const basicRefreshed = await basic.refresh(basic.refresh_token);
+  assert.equal(basicRefreshed.status, 200);
+  const basicTokens = await basicRefreshed.json();
+  await call(cfg, basicTokens.access_token);
+  const basicRevoked = await basic.post('revoke', { token: basicTokens.refresh_token });
+  assert.equal(basicRevoked.status, 200);
+  await unauthorized(cfg, basicTokens.access_token);
 
   // Confidential grant: rolling access token window capped at 16.
   const conf = await pair(cfg, svc.admin, true);

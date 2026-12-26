@@ -64,14 +64,20 @@ export class Jobs {
     this.sandbox = sandbox;
     this.jobs = new Map();
   }
-  start({ command, timeoutSec }, { session, branch, decision, parent }) {
+  async start({ command, timeoutSec }, { session, branch, decision, parent }) {
     ensure(this.list().filter((j) => j.status === 'running').length < 4, 'At most four jobs can run');
     const sandboxed = isolatedMode(decision.mode);
     const network = decision.mode === 'workspace';
     let invocation;
     if (sandboxed) {
-      ensure(this.sandbox.probe({ network }), 'Terminal sandbox is unavailable');
-      invocation = this.sandbox.wrap({ executable: '/bin/sh', args: ['-c', command] }, { network });
+      const ok = this.sandbox.probeAsync
+        ? await this.sandbox.probeAsync({ network })
+        : this.sandbox.probe({ network });
+      ensure(ok, 'Terminal sandbox is unavailable');
+      const spec = { executable: '/bin/sh', args: ['-c', command] };
+      invocation = this.sandbox.wrapAsync
+        ? await this.sandbox.wrapAsync(spec, { network })
+        : this.sandbox.wrap(spec, { network });
     } else invocation = shellInvocation(command);
     // Do not run an already prepared invocation under a different policy.
     this.gate.authorize(session, decision.mode);
