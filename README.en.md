@@ -73,7 +73,7 @@ Choose a preset in the bottom bar or under **Settings → Access policy → Perm
 
 ## Development and testing
 
-- **Using Orbit:** [Start and stop](docs/getting-started.en.md) · [Antigravity and handoffs](docs/antigravity.en.md) · [Configuration and upgrades](docs/configuration.en.md) · [27 MCP tools](docs/mcp-tools.en.md)
+- **Using Orbit:** [Start and stop](docs/getting-started.en.md) · [Antigravity and handoffs](docs/antigravity.en.md) · [Configuration and upgrades](docs/configuration.en.md) · [35 MCP tools](docs/mcp-tools.en.md)
 - **Contributing:** [Guide](CONTRIBUTING.en.md) · [Architecture](docs/development/architecture.en.md) · [Tests](docs/development/testing.en.md) · [Changelog](CHANGELOG.en.md)
 
 Orbit is an independent project, not a Google product or a model proxy. It does not replace models, transfer quotas, sign in for you or automatically dispatch native agents. Tool use and image display depend on the client. Do not rely on commands or browser tests to sandbox malicious code.

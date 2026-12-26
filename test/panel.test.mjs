@@ -505,7 +505,7 @@ test(
       await page.locator('iframe').evaluate((el) => (el.srcdoc = el.srcdoc));
       await frame.locator('[data-tab=home]').waitFor();
       assert.equal(w.permissions.resolve().mode, 'review');
-      const denied = w.run({ command: 'node --version', timeoutSec: 30 }, 'console', {
+      const denied = await w.run({ command: 'node --version', timeoutSec: 30 }, 'console', {
         expectedMode: 'review',
       });
       const edit = w.propose({
@@ -691,36 +691,60 @@ test('initial startup adopts detected Antigravity workspace without prompting; s
   assert.equal(service.auth.w.cfg.root, fs.realpathSync.native(firstTarget));
 });
 
-test('Antigravity panel bridge allows creating, updating, archiving and deleting notes', async (t) => {
+test('Antigravity panel bridge allows memory updates and scoped note operations', async (t) => {
   const { view } = await host(t);
   const tab = await view();
   const { link } = await tab.open();
-  const created = await tab.send({
+
+  const mem1 = await tab.send({
     ...link,
-    path: 'notes',
-    data: { kind: 'memory', title: 'Panel note', body: 'initial' },
+    path: 'memory',
+    data: { body: 'Remember workspace rule' },
   });
-  assert.equal(created.error, undefined);
-  const note = created.data;
-  const updated = await tab.send({
+  assert.equal(mem1.error, undefined);
+  assert.equal(mem1.data.body, 'Remember workspace rule');
+  const mem2 = await tab.send({
     ...link,
-    path: `notes/${note.id}/update`,
-    data: { version: note.version, kind: 'plan', title: 'Panel note v2', body: 'updated' },
+    path: 'memory',
+    data: { body: 'Updated rule', version: mem1.data.version },
   });
-  assert.equal(updated.error, undefined);
-  assert.equal(updated.data.title, 'Panel note v2');
-  const archived = await tab.send({
+  assert.equal(mem2.error, undefined);
+  const rolled = await tab.send({
     ...link,
-    path: `notes/${note.id}/archive`,
-    data: { archived: true },
+    path: 'memory/rollback',
+    data: { version: mem1.data.version },
   });
-  assert.equal(archived.error, undefined);
-  assert.equal(archived.data.status, 'archived');
-  const deleted = await tab.send({
-    ...link,
-    path: `notes/${note.id}/delete`,
-    data: {},
-  });
-  assert.equal(deleted.error, undefined);
-  assert.equal(deleted.data.deleted, true);
+  assert.equal(rolled.error, undefined);
+  assert.equal(rolled.data.body, 'Remember workspace rule');
+
+  for (const scope of ['workspace', 'global']) {
+    const created = await tab.send({
+      ...link,
+      path: `notes/${scope}`,
+      data: { title: `Panel ${scope} note`, body: 'initial' },
+    });
+    assert.equal(created.error, undefined);
+    const note = created.data;
+    const updated = await tab.send({
+      ...link,
+      path: `notes/${scope}/${note.id}/update`,
+      data: { version: note.version, title: `Panel ${scope} v2`, body: 'updated' },
+    });
+    assert.equal(updated.error, undefined);
+    assert.equal(updated.data.title, `Panel ${scope} v2`);
+    const archived = await tab.send({
+      ...link,
+      path: `notes/${scope}/${note.id}/archive`,
+      data: { archived: true },
+    });
+    assert.equal(archived.error, undefined);
+    assert.equal(archived.data.status, 'archived');
+    const deleted = await tab.send({
+      ...link,
+      path: `notes/${scope}/${note.id}/delete`,
+      data: {},
+    });
+    assert.equal(deleted.error, undefined);
+    assert.equal(deleted.data.deleted, true);
+  }
 });

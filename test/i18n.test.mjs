@@ -117,7 +117,7 @@ test('only Orbit task headers change language, including when program output loo
   const raw = 'review · global · Local review';
   const { w, write } = await fixture(t);
   write('sample.mjs', `console.log(${JSON.stringify(raw)})`);
-  const review = w.run({ command: 'node sample.mjs' });
+  const review = await w.run({ command: 'node sample.mjs' });
   await w.decide(review.id, true);
   const { jobId } = (await w.review(review.id)).result;
   const original = await w.jobs.logs(jobId, 5);

@@ -119,54 +119,109 @@ test('failed multi-file edit compensates already committed files', async (t) => 
   assert.equal(ws.bytes('first', true), null);
   assert.equal(ws.list()[0].status, 'rolled-back');
 });
-test('notes survive process reload and reject mismatched versions', async (t) => {
+test('notes survive process reload, migrate legacy notes.json and reject mismatched versions', async (t) => {
   const { w, cfg } = await fixture(t);
-  const note = w.remember({ title: 'Milestone', kind: 'plan', body: 'one' });
+  const note = w.saveNote('workspace', { title: 'Milestone', body: 'one' });
   const other = new Workbench(cfg);
-  assert.equal(other.note(note.id).body, 'one');
-  other.remember({ ...note, body: 'two' });
-  assert.throws(() => other.remember({ ...note, body: 'three' }));
-  assert.throws(() => other.remember({ version: note.version, kind: 'plan', title: 'No ID', body: 'x' }));
-  assert.throws(() => other.remember({ title: 'Ghost', kind: 'plan', body: 'x' }, 'unknown-session'));
+  assert.equal(other.readNote('workspace', note.id).body, 'one');
+  other.saveNote('workspace', { ...note, body: 'two' });
+  assert.throws(() => other.saveNote('workspace', { ...note, body: 'three' }));
+  assert.throws(() => other.saveNote('workspace', { version: note.version, title: 'No ID', body: 'x' }));
+  assert.throws(() => other.saveNote('workspace', { title: 'Ghost', body: 'x' }, 'unknown-session'));
   await other.close();
+
+  // Legacy notes.json migration into notes/index.json + <id>.md
+  const { cfg: legacyCfg } = await fixture(t);
+  fs.rmSync(path.join(legacyCfg.state, 'notes'), { recursive: true, force: true });
+  fs.writeFileSync(
+    path.join(legacyCfg.state, 'notes.json'),
+    JSON.stringify([
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        kind: 'plan',
+        title: 'Legacy note',
+        body: 'migrated body',
+        status: 'active',
+        at: '2026-01-01T00:00:00.000Z',
+        version: '0'.repeat(64),
+      },
+    ]),
+  );
+  const migrated = new Workbench(legacyCfg);
+  const list = migrated.listNotes('workspace');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].title, 'Legacy note');
+  assert.equal(list[0].kind, undefined);
+  assert.equal(migrated.readNote('workspace', list[0].id).body, 'migrated body');
+  assert.equal(fs.existsSync(path.join(legacyCfg.state, 'notes', 'index.json')), true);
+  assert.equal(fs.existsSync(path.join(legacyCfg.state, 'notes', `${list[0].id}.md`)), true);
+  await migrated.close();
+});
+test('workspace memory enforces 4000-char limit, keeps 3 snapshots, redacts secrets and rolls back', async (t) => {
+  const { w } = await fixture(t);
+  const m0 = w.readMemory(true);
+  assert.equal(m0.body, '');
+  assert.throws(() => w.updateMemory({ body: 'x'.repeat(4001), version: m0.version }));
+  const m1 = w.updateMemory({
+    body: 'v1 token sk-abcdefghijklmnopqrstuvwxyz1234',
+    version: m0.version,
+  });
+  assert.equal(m1.redacted, true);
+  assert.ok(!m1.body.includes('sk-abcdefghijklmnopqrstuvwxyz1234'));
+  const m2 = w.updateMemory({ body: 'v2', version: m1.version });
+  const m3 = w.updateMemory({ body: 'v3', version: m2.version });
+  const m4 = w.updateMemory({ body: 'v4', version: m3.version });
+  const m5 = w.updateMemory({ body: 'v5', version: m4.version });
+  assert.equal(m5.body, 'v5');
+  const full = w.readMemory(true);
+  assert.equal(full.snapshots.length, 3);
+  assert.deepEqual(
+    full.snapshots.map((s) => s.body),
+    ['v4', 'v3', 'v2'],
+  );
+  const rolled = w.rollbackMemory(m3.version);
+  assert.equal(rolled.body, 'v3');
 });
 test('notes redact high-confidence secrets without mangling git SHAs and support archive/delete quota', async (t) => {
   const { w } = await fixture(t);
   const gitSha = 'd0678e6a1b2c3d4e5f60718293a4b5c6d7e8f901';
-  const saved = w.remember({
+  const saved = w.saveNote('workspace', {
     title: 'Secrets',
-    kind: 'memory',
     body: `commit ${gitSha}\ntoken sk-abcdefghijklmnopqrstuvwxyz1234\nAuthorization: Bearer my-super-secret-token-123456`,
   });
   assert.equal(saved.redacted, true);
-  const stored = w.note(saved.id);
+  const stored = w.readNote('workspace', saved.id);
   assert.ok(stored.body.includes(gitSha));
   assert.ok(!stored.body.includes('sk-abcdefghijklmnopqrstuvwxyz1234'));
   assert.ok(!stored.body.includes('my-super-secret-token-123456'));
 
   for (let i = 0; i < 99; i++) {
-    w.remember({ title: `Item ${i}`, kind: 'report', body: `body ${i}` });
+    w.saveNote('workspace', { title: `Item ${i}`, body: `body ${i}` });
   }
-  assert.throws(() => w.remember({ title: 'Overflow', kind: 'report', body: 'full' }));
-  w.archiveNote(saved.id, true);
-  assert.equal(w.artifacts().length, 99);
-  assert.equal(w.artifacts({ includeArchived: true }).length, 100);
-  const extra = w.remember({ title: 'After archive', kind: 'plan', body: 'fits' });
-  assert.equal(w.artifacts({ kind: 'plan' }).length, 1);
-  assert.throws(() => w.archiveNote(saved.id, false));
-  w.deleteNote(extra.id);
-  assert.equal(w.archiveNote(saved.id, false).status, 'active');
+  assert.throws(() => w.saveNote('workspace', { title: 'Overflow', body: 'full' }));
+  w.archiveNote('workspace', saved.id, true);
+  assert.equal(w.listNotes('workspace').length, 99);
+  assert.equal(w.listNotes('workspace', { includeArchived: true }).length, 100);
+  const extra = w.saveNote('workspace', { title: 'After archive', body: 'fits' });
+  assert.throws(() => w.archiveNote('workspace', saved.id, false));
+  w.deleteNote('workspace', extra.id);
+  assert.equal(w.archiveNote('workspace', saved.id, false).status, 'active');
 });
 test('corrupt state JSON files recover safely with backup without blocking startup or polling', async (t) => {
   const { cfg } = await fixture(t);
-  for (const name of ['notes.json', 'events.json', 'conversations.json', 'refresh.json']) {
+  for (const name of ['memory.json', 'events.json', 'conversations.json', 'refresh.json']) {
     fs.writeFileSync(path.join(cfg.state, name), '{not valid json');
   }
+  fs.mkdirSync(path.join(cfg.state, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(cfg.state, 'notes', 'index.json'), '{not valid json');
   const recovered = new Workbench(cfg);
-  assert.deepEqual(recovered.artifacts(), []);
+  assert.deepEqual(recovered.listNotes('workspace'), []);
+  assert.equal(recovered.readMemory().body, '');
   assert.doesNotThrow(() => recovered.state());
   const backups = fs.readdirSync(cfg.state).filter((f) => f.includes('.corrupt-'));
+  const noteBackups = fs.readdirSync(path.join(cfg.state, 'notes')).filter((f) => f.includes('.corrupt-'));
   assert.equal(backups.length, 4);
+  assert.equal(noteBackups.length, 1);
   await recovered.close();
 });
 test('language service resolves cross-file definitions and semantic diagnostics', async (t) => {

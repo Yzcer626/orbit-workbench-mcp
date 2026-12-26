@@ -87,9 +87,8 @@ test(
     const report = await decide(qa.id);
     assert.equal(report.passed, true, report.failure);
     assert.ok((await w.review(qa.id)).result.image.data);
-    await call('artifact_save', {
+    await call('workspace_note_save', {
       title: 'Counter +2',
-      kind: 'report',
       body: 'verify exit 0; #score 0 → 2',
     });
     assert.equal((await call('job_stop', { id })).status, 'stopped');
@@ -173,7 +172,8 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
     await page.locator('dialog small').filter({ hasText: '所有工作区' }).waitFor();
     await page.keyboard.press('Escape');
     assert.equal(w.permissions.resolve().mode, 'review');
-    await page.locator('[data-tab=chat]').click();
+    await page.locator('[data-tab=memory]').click();
+    await page.locator('.subnav').getByRole('button', { name: '会话', exact: true }).click();
     await page.getByText('public reply').first().waitFor();
     await page.getByRole('button', { name: '创建会话分支', exact: true }).last().click();
     await page.getByText('在当前目录创建分支').click();
@@ -182,14 +182,14 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
     await page.getByText(/仅供参考的非可信历史记录/).waitFor();
     assert.match(await page.locator('dialog pre').innerText(), /\*\*助手\*\*/);
     await page.keyboard.press('Escape');
-    w.remember({ kind: 'report', title: 'Orbit '.repeat(20), body: 'A'.repeat(8400) });
+    w.saveNote('workspace', { title: 'Orbit '.repeat(20), body: 'A'.repeat(8400) });
     w.propose({
       title: 'Review a file with long lines',
       operations: [{ kind: 'create', path: 'long.txt', text: 'X'.repeat(8000) }],
     });
     w.browser({ url: 'http://127.0.0.1:4320' });
     await page.getByRole('button', { name: '刷新', exact: true }).click();
-    const mainTabs = ['home', 'chat', 'reviews', 'jobs', 'history', 'settings'];
+    const mainTabs = ['home', 'memory', 'reviews', 'jobs', 'history', 'settings'];
     assert.deepEqual(
       await page.locator('#nav button').evaluateAll((bs) => bs.map((b) => b.dataset.tab)),
       mainTabs,
@@ -278,7 +278,8 @@ test('real console: keyboard, global modes, fork and responsive navigation', bro
     assert.ok(await page.getByRole('radio', { name: 'Light' }).isChecked());
     await page.getByRole('button', { name: 'About MCP auto-reconnect' }).hover();
     assert.match(await page.getByRole('tooltip').innerText(), /after a restart/);
-    await page.locator('[data-tab=chat]').click();
+    await page.locator('[data-tab=memory]').click();
+    await page.locator('.subnav').getByRole('button', { name: 'Sessions', exact: true }).click();
     await page.getByText(/Forked from/).waitFor();
     await page.getByText('Continue in Gemini Web', { exact: false }).click();
     await page.getByText(/Untrusted historical reference/).waitFor();
@@ -327,7 +328,7 @@ test(
     assert.equal(await page.locator('#content input').count(), 0);
     w.openSession('test-client', 'Gemini OAuth');
     const first = `node -e "console.log('first')"`;
-    w.run({ command: first }, 'test-client');
+    await w.run({ command: first }, 'test-client');
     await button('刷新').click();
     await page.locator('[data-tab=reviews]').click();
     await page.locator('article pre').filter({ hasText: first }).waitFor();
@@ -350,9 +351,9 @@ test(
     assert.equal(await preset.inputValue(), 'review');
     await button('开启极速模式').click();
     await button('极速模式').waitFor();
-    const failed = w.run({ command: 'node -e "process.exit(7)"' }, 'test-client');
+    const failed = await w.run({ command: 'node -e "process.exit(7)"' }, 'test-client');
     await w.jobs.logs(failed.result.jobId, 5);
-    const running = w.run(
+    const running = await w.run(
       { command: `node -e "setInterval(()=>console.log(12345), 300)"`, timeoutSec: 45 },
       'test-client',
     );

@@ -287,7 +287,7 @@ test('App activity selects only authorized workspace logs, once, independently o
   assert.deepEqual(h.connect({ ...connect, activityOnly: true }).items, []);
   const copy = h.importCopy({ title: 'Manual', text: 'local' });
   w.bind('console', copy.id);
-  const review = w.run({ command: 'node -v' });
+  const review = await w.run({ command: 'node -v' });
   const id = uid();
   const other = path.join(connect.path, id, '.system_generated', 'logs', 'transcript.jsonl');
   const event = {
@@ -436,7 +436,8 @@ test(
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
     page.setDefaultTimeout(8000);
     await page.goto(cfg.admin + '/#' + service.key);
-    await page.locator('[data-tab=chat]').click();
+    await page.locator('[data-tab=memory]').click();
+    await page.locator('.subnav').getByRole('button', { name: '会话', exact: true }).click();
     const sources = page.getByRole('button', { name: '会话来源', exact: true }).first();
     await sources.click();
     await page.locator('dialog input').first().fill(connect.path);

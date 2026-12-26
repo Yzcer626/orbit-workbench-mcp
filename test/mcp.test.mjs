@@ -14,6 +14,7 @@ import { serve } from '../src/transport/http.mjs';
 import { launch } from '../src/execution/browser.mjs';
 import { token } from '../src/common.mjs';
 import { base } from '../src/startup/config.mjs';
+import { savePreferences } from '../src/startup/preferences.mjs';
 
 const newClient = () => new Client({ name: 'orbit-test', version: '1.0.0' });
 async function start(t, opts) {
@@ -56,7 +57,7 @@ test('Streamable HTTP client → review → local approval → file → restore,
   const client = await connect(endpoint, value);
   t.after(() => client.close());
   const list = await client.listTools();
-  assert.equal(list.tools.length, 27);
+  assert.equal(list.tools.length, 35);
   assert.ok(list.tools.some((x) => x.name === 'propose_changes'));
   assert.equal((await client.listPrompts()).prompts.length, 3);
   assert.equal((await client.listResources()).resources[0].uri, 'orbit://project/info');
@@ -596,27 +597,103 @@ test('stdio: retired read-only profile exposes write tools but requires approval
     await client.close();
   }
 });
-test('MCP artifact tools support save, filter, archive, unarchive and delete', async (t) => {
-  const { call, client } = await localTools(t);
-  const saved = await call('artifact_save', {
-    kind: 'report',
-    title: 'Old report',
-    body: 'first draft',
+test('MCP workspace memory, scoped notes and conversation_save tools work end-to-end', async (t) => {
+  const { call, client, w } = await localTools(t);
+
+  // Memory defaults: inject and autoWrite are both OFF
+  const info0 = await call('project_info');
+  assert.deepEqual(info0.memoryPolicy, { inject: false, autoWrite: false, maxChars: 4000 });
+  assert.equal(info0.workspaceMemory, undefined);
+  assert.deepEqual(info0.conversationPolicy, { compress: false });
+
+  // Memory read / update / version check / injection toggle
+  const mem0 = await call('workspace_memory_read');
+  assert.equal(mem0.body, '');
+  const mem1 = await call('workspace_memory_update', {
+    body: 'Prefer pnpm in this workspace.',
+    version: mem0.version,
+  });
+  assert.equal(mem1.body, 'Prefer pnpm in this workspace.');
+  const stale = await client.callTool({
+    name: 'workspace_memory_update',
+    arguments: { body: 'stale write', version: mem0.version },
+  });
+  assert.equal(stale.isError, true);
+  savePreferences(w.cfg.storage, { memoryInject: true });
+  const info1 = await call('project_info');
+  assert.equal(info1.memoryPolicy.inject, true);
+  assert.equal(info1.workspaceMemory.body, 'Prefer pnpm in this workspace.');
+
+  // Workspace notes: save, list, paginated read, archive, unarchive, delete (no kind)
+  const saved = await call('workspace_note_save', {
+    title: 'Migration notes',
+    body: 'line 1\nline 2\nline 3\nline 4',
   });
   assert.equal(saved.status, 'active');
-  assert.equal((await call('artifact_list', { kind: 'report' })).length, 1);
-  assert.equal((await call('artifact_list', { kind: 'plan' })).length, 0);
-  assert.equal((await call('artifact_read', { id: saved.id })).body, 'first draft');
-  const archived = await call('artifact_archive', { id: saved.id });
+  assert.equal(saved.kind, undefined);
+  assert.equal((await call('workspace_note_list')).length, 1);
+  assert.equal((await call('global_note_list')).length, 0);
+  const page = await call('workspace_note_read', { id: saved.id, from: 2, limit: 2 });
+  assert.equal(page.body, 'line 2\nline 3');
+  assert.equal(page.totalLines, 4);
+  assert.equal(page.truncated, true);
+  const archived = await call('workspace_note_archive', { id: saved.id });
   assert.equal(archived.status, 'archived');
-  assert.equal((await call('artifact_list')).length, 0);
-  assert.equal((await call('artifact_list', { includeArchived: true })).length, 1);
-  const restored = await call('artifact_archive', { id: saved.id, archived: false });
+  assert.equal((await call('workspace_note_list')).length, 0);
+  assert.equal((await call('workspace_note_list', { includeArchived: true })).length, 1);
+  const restored = await call('workspace_note_archive', { id: saved.id, archived: false });
   assert.equal(restored.status, 'active');
-  assert.equal((await call('artifact_list')).length, 1);
-  const deleted = await call('artifact_delete', { id: saved.id });
+  const deleted = await call('workspace_note_delete', { id: saved.id });
   assert.deepEqual(deleted, { id: saved.id, deleted: true });
-  assert.equal((await call('artifact_list', { includeArchived: true })).length, 0);
-  const missing = await client.callTool({ name: 'artifact_read', arguments: { id: saved.id } });
+  const missing = await client.callTool({
+    name: 'workspace_note_read',
+    arguments: { id: saved.id },
+  });
   assert.equal(missing.isError, true);
+
+  // Global notes: save, read, archive, delete
+  const gNote = await call('global_note_save', {
+    title: 'Shared checklist',
+    body: 'Check formatting before commit',
+  });
+  assert.equal((await call('global_note_list')).length, 1);
+  assert.equal((await call('global_note_read', { id: gNote.id })).body, 'Check formatting before commit');
+  assert.equal((await call('global_note_archive', { id: gNote.id })).status, 'archived');
+  assert.equal((await call('global_note_delete', { id: gNote.id })).deleted, true);
+
+  // conversation_save: ordered user / toolCalls / assistant + append + global scope
+  const wsConv = await call('conversation_save', {
+    scope: 'workspace',
+    title: 'Debug build',
+    turns: [
+      {
+        user: 'Why did build fail?',
+        toolCalls: [
+          { name: 'read_file', target: 'package.json', status: 'ok', summary: 'checked scripts' },
+        ],
+        assistant: 'Missing script entry.',
+      },
+    ],
+  });
+  assert.equal(wsConv.scope, 'workspace');
+  assert.equal(wsConv.turns, 1);
+  const appended = await call('conversation_save', {
+    scope: 'workspace',
+    id: wsConv.id,
+    turns: [{ user: 'Fixed now?', assistant: 'Yes, tests pass.' }],
+  });
+  assert.equal(appended.id, wsConv.id);
+  assert.equal(appended.turns, 2);
+  const detail = w.history.get(wsConv.id, { scope: 'workspace' });
+  assert.deepEqual(
+    detail.turns.flatMap((turn) => turn.messages.map((m) => m.role)),
+    ['user', 'tool', 'assistant', 'user', 'assistant'],
+  );
+  const globalConv = await call('conversation_save', {
+    scope: 'global',
+    title: 'Cross-project tip',
+    turns: [{ user: 'Remember this', assistant: 'Saved globally.' }],
+  });
+  assert.equal(globalConv.scope, 'global');
+  assert.equal(w.history.list({ scope: 'global' }).items.length, 1);
 });
