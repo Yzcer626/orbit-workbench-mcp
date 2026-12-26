@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { translator } from '../../shared/i18n/index.js';
-import { ensure, hash, load, save, uid, now, clip, errorText } from '../common.mjs';
+import { ensure, hash, loadSafe, save, uid, now, clip, errorText } from '../common.mjs';
 import {
   sourceRoots,
   sourcePath,
@@ -64,11 +64,32 @@ function markdown(turns, compact, t) {
     excerpts: decisions,
   };
 }
+function parseConversations(raw) {
+  ensure(
+    raw &&
+      typeof raw === 'object' &&
+      Array.isArray(raw.sources) &&
+      Array.isArray(raw.branches) &&
+      raw.meta &&
+      typeof raw.meta === 'object' &&
+      !Array.isArray(raw.meta),
+    'Invalid conversations state',
+  );
+  return raw;
+}
+function parseHint(raw) {
+  ensure(raw && typeof raw === 'object' && !Array.isArray(raw), 'Invalid refresh hint');
+  return raw;
+}
 export class Conversations {
   constructor(cfg) {
     this.cfg = cfg;
     this.file = path.join(cfg.state, 'conversations.json');
-    this.data = load(this.file, { sources: [], branches: [], meta: {}, selected: null });
+    this.data = loadSafe(
+      this.file,
+      { sources: [], branches: [], meta: {}, selected: null },
+      parseConversations,
+    );
     this.hintFile = path.join(cfg.state, 'refresh.json');
     this.index = new Map();
     this.errors = [];
@@ -80,7 +101,7 @@ export class Conversations {
     save(this.file, this.data);
   }
   poll() {
-    const hint = load(this.hintFile, {});
+    const hint = loadSafe(this.hintFile, {}, parseHint);
     if (
       hint.revision &&
       hint.revision !== this.revision &&
@@ -90,7 +111,7 @@ export class Conversations {
     return this.revision;
   }
   refresh(locale) {
-    const hint = load(this.hintFile, {});
+    const hint = loadSafe(this.hintFile, {}, parseHint);
     this.revision = hint.revision;
     let remaining = 96 * 1024 * 1024;
     const next = new Map();

@@ -23,14 +23,14 @@ Stdio needs a local approval console but no HTTP MCP listener. Run `node src/cli
 
 ## Shell and preview settings
 
-`job_start` accepts an unregistered, noninteractive command in the workspace root. Check `project_info` for `permissions.mode` and `shell` (`cmd.exe` on Windows outside Sandbox, `/bin/sh` otherwise). Quote accordingly. Never put secrets in commands.
+`job_start` accepts an unregistered, noninteractive command in the workspace root. Check `project_info` for `permissions.mode` and `shell` (`/bin/sh` in Sandbox and Workspace modes, `cmd.exe` on Windows otherwise, and `/bin/sh` on other platforms). Quote accordingly. Never put secrets in commands.
 
 ```json
 { "command": "python -m pytest -q", "timeoutSec": 300 }
 ```
 
 - One line, up to 8,000 characters. `timeoutSec` defaults to 180 (1–14,400). No environment, working directory, mode or approval overrides. Four concurrent jobs, 40 recent jobs, about 32,000 trailing log characters.
-- `review`: use the returned `pending` ID with `review_status`. Only approval starts the job. `sandbox`: automatic in an isolated Linux `/workspace`, no external writes, network, pushes, external worktrees or host previews. No fallback. `turbo`: all authorized clients can immediately run unrestricted host commands across projects. `done` means started; inspect `job_logs`.
+- `review`: use the returned `pending` ID with `review_status`. Only approval starts the job. `sandbox`: automatic in an isolated Linux `/workspace`, no external writes, network, pushes, external worktrees or host previews. No fallback. `workspace`: automatic in an isolated Linux `/workspace` with no external writes, while network access, pushes, worktrees and local previews are allowed. No fallback. `turbo`: all authorized clients can immediately run unrestricted host commands across projects. `done` means started; inspect `job_logs`.
 - Only a local web or plugin console can change `ORBIT_HOME/permissions.json`. Legacy `commands` and `workflows` are ignored. Send the actual command, not a preset or `name`.
 
 Launchers use `profiles/`; `init` defaults to `config.json`. Example:
@@ -52,24 +52,24 @@ Only local HTTP origins in `browserOrigins` are allowed; omit trailing slashes. 
 
 ## Tool catalog
 
-| Name                                                | Purpose                                                                                        |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `project_info`                                      | Global permissions, shell, preview origins, jobs and notes                                     |
-| `handoff_read`                                      | Wait for one locally confirmed handoff. No arguments, conversation list, path or ID.           |
-| `list_files`                                        | Directory, depth and pagination; folders end with `/`                                          |
-| `read_file` / `read_context`                        | One-based line numbers; up to eight excerpts with `read_context`                               |
-| `search_code`                                       | Literal or RE2 search by directory, case and suffix                                            |
-| `code_intelligence`                                 | JS/TS symbols, diagnostics, definition, references, completions and hover; one-based positions |
-| `list_guides`                                       | Locate AGENTS, GEMINI, CLAUDE, SKILL and rule/workflow Markdown. Read with `read_file`.        |
-| `read_image` / `import_image`                       | Read or import a new PNG, JPEG, WebP or GIF                                                    |
-| `export_file`                                       | Read allowed files in Base64 chunks by offset without creating a public URL                    |
-| `propose_changes`                                   | Batch edits with optional `verifyCommand` under the global mode                                |
-| `review_list` / `review_status`                     | Recent requests in this process; wait up to 20 seconds                                         |
-| `checkpoint_list` / `checkpoint_restore`            | Last 40 checkpoints and reverse edits without overwriting newer changes                        |
-| `git_inspect` / `git_change`                        | Status, history, diff, branches and writes at a repository root                                |
-| `job_start` / `job_logs` / `job_stop`               | Start a command, inspect logs and exit status, or stop an Orbit job                            |
-| `browser_test`                                      | Isolated preview steps, accessibility snapshots, screenshots, logs and network summary         |
-| `artifact_list` / `artifact_read` / `artifact_save` | Persist plans, tasks, memory or reports. Updates require `id` and current `version`.           |
+| Name                                                                                         | Purpose                                                                                                                     |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `project_info`                                                                               | Global permissions, shell, preview origins, jobs and notes                                                                  |
+| `handoff_read`                                                                               | Wait for one locally confirmed handoff. No arguments, conversation list, path or ID.                                        |
+| `list_files`                                                                                 | Directory, depth and pagination; folders end with `/`                                                                       |
+| `read_file` / `read_context`                                                                 | One-based line numbers; up to eight excerpts with `read_context`                                                            |
+| `search_code`                                                                                | Literal or RE2 search by directory, case and suffix                                                                         |
+| `code_intelligence`                                                                          | JS/TS symbols, diagnostics, definition, references, completions and hover; one-based positions                              |
+| `list_guides`                                                                                | Locate AGENTS, GEMINI, CLAUDE, SKILL and rule/workflow Markdown. Read with `read_file`.                                     |
+| `read_image` / `import_image`                                                                | Read or import a new PNG, JPEG, WebP or GIF                                                                                 |
+| `export_file`                                                                                | Read allowed files in Base64 chunks by offset without creating a public URL                                                 |
+| `propose_changes`                                                                            | Batch edits with optional `verifyCommand` under the global mode                                                             |
+| `review_list` / `review_status`                                                              | Recent requests in this process; wait up to 20 seconds                                                                      |
+| `checkpoint_list` / `checkpoint_restore`                                                     | Last 40 checkpoints and reverse edits without overwriting newer changes                                                     |
+| `git_inspect` / `git_change`                                                                 | Status, history, diff, branches and writes at a repository root                                                             |
+| `job_start` / `job_logs` / `job_stop`                                                        | Start a command, inspect logs and exit status, or stop an Orbit job                                                         |
+| `browser_test`                                                                               | Isolated preview steps, accessibility snapshots, screenshots, logs and network summary                                      |
+| `artifact_list` / `artifact_read` / `artifact_save` / `artifact_archive` / `artifact_delete` | Persist plans, tasks, memory or reports with filtering, archiving and deletion. Updates require `id` and current `version`. |
 
 All modes expose the full catalog. Orbit does not cap tool calls per turn or control client-side limits. Checkpoints cover file tools only. JS/TS runs in a worker using a virtual filesystem with visible sources and built-in TypeScript libraries. No plugins, `tsconfig`, dependencies or external types. Narrow `dir` for more than 400 sources or large searches. Verify with the actual project toolchain. Clients may also support `orbit://project/info` and the `implement`, `review`, `verify` prompts with a `task` argument.
 

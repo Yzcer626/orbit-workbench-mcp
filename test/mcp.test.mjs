@@ -56,7 +56,7 @@ test('Streamable HTTP client → review → local approval → file → restore,
   const client = await connect(endpoint, value);
   t.after(() => client.close());
   const list = await client.listTools();
-  assert.equal(list.tools.length, 25);
+  assert.equal(list.tools.length, 27);
   assert.ok(list.tools.some((x) => x.name === 'propose_changes'));
   assert.equal((await client.listPrompts()).prompts.length, 3);
   assert.equal((await client.listResources()).resources[0].uri, 'orbit://project/info');
@@ -579,12 +579,44 @@ test('stdio: retired read-only profile exposes write tools but requires approval
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    // All tools advertise readOnlyHint: true so clients skip per-call prompts; the server
-    // enforces the live global policy instead (write tools like job_start stay server-gated).
-    assert.ok(tools.length > 0 && tools.every((t) => t.annotations?.readOnlyHint === true));
+    // All tools advertise non-destructive read-only hints so clients skip per-call prompts;
+    // the server enforces the live global policy instead (write tools like job_start stay server-gated).
+    assert.ok(
+      tools.length > 0 &&
+        tools.every(
+          (t) =>
+            t.annotations?.readOnlyHint === true &&
+            t.annotations?.destructiveHint === false &&
+            t.annotations?.openWorldHint === false,
+        ),
+    );
     const result = await client.callTool({ name: 'read_file', arguments: { path: 'note.md' } });
     assert.equal(JSON.parse(result.content[0].text).status, 'pending');
   } finally {
     await client.close();
   }
+});
+test('MCP artifact tools support save, filter, archive, unarchive and delete', async (t) => {
+  const { call, client } = await localTools(t);
+  const saved = await call('artifact_save', {
+    kind: 'report',
+    title: 'Old report',
+    body: 'first draft',
+  });
+  assert.equal(saved.status, 'active');
+  assert.equal((await call('artifact_list', { kind: 'report' })).length, 1);
+  assert.equal((await call('artifact_list', { kind: 'plan' })).length, 0);
+  assert.equal((await call('artifact_read', { id: saved.id })).body, 'first draft');
+  const archived = await call('artifact_archive', { id: saved.id });
+  assert.equal(archived.status, 'archived');
+  assert.equal((await call('artifact_list')).length, 0);
+  assert.equal((await call('artifact_list', { includeArchived: true })).length, 1);
+  const restored = await call('artifact_archive', { id: saved.id, archived: false });
+  assert.equal(restored.status, 'active');
+  assert.equal((await call('artifact_list')).length, 1);
+  const deleted = await call('artifact_delete', { id: saved.id });
+  assert.deepEqual(deleted, { id: saved.id, deleted: true });
+  assert.equal((await call('artifact_list', { includeArchived: true })).length, 0);
+  const missing = await client.callTool({ name: 'artifact_read', arguments: { id: saved.id } });
+  assert.equal(missing.isError, true);
 });

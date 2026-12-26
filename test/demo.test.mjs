@@ -342,6 +342,7 @@ test(
     const preset = page.getByLabel('全局权限预设', { exact: true });
     assert.deepEqual(await preset.locator('option').allTextContents(), [
       '极速模式',
+      '工作区模式',
       '沙盒模式',
       '审批模式',
     ]);

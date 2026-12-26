@@ -690,3 +690,37 @@ test('initial startup adopts detected Antigravity workspace without prompting; s
   assert.equal(next.choice.root, fs.realpathSync.native(secondTarget));
   assert.equal(service.auth.w.cfg.root, fs.realpathSync.native(firstTarget));
 });
+
+test('Antigravity panel bridge allows creating, updating, archiving and deleting notes', async (t) => {
+  const { view } = await host(t);
+  const tab = await view();
+  const { link } = await tab.open();
+  const created = await tab.send({
+    ...link,
+    path: 'notes',
+    data: { kind: 'memory', title: 'Panel note', body: 'initial' },
+  });
+  assert.equal(created.error, undefined);
+  const note = created.data;
+  const updated = await tab.send({
+    ...link,
+    path: `notes/${note.id}/update`,
+    data: { version: note.version, kind: 'plan', title: 'Panel note v2', body: 'updated' },
+  });
+  assert.equal(updated.error, undefined);
+  assert.equal(updated.data.title, 'Panel note v2');
+  const archived = await tab.send({
+    ...link,
+    path: `notes/${note.id}/archive`,
+    data: { archived: true },
+  });
+  assert.equal(archived.error, undefined);
+  assert.equal(archived.data.status, 'archived');
+  const deleted = await tab.send({
+    ...link,
+    path: `notes/${note.id}/delete`,
+    data: {},
+  });
+  assert.equal(deleted.error, undefined);
+  assert.equal(deleted.data.deleted, true);
+});

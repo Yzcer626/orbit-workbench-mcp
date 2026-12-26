@@ -126,7 +126,48 @@ test('notes survive process reload and reject mismatched versions', async (t) =>
   assert.equal(other.note(note.id).body, 'one');
   other.remember({ ...note, body: 'two' });
   assert.throws(() => other.remember({ ...note, body: 'three' }));
+  assert.throws(() => other.remember({ version: note.version, kind: 'plan', title: 'No ID', body: 'x' }));
+  assert.throws(() => other.remember({ title: 'Ghost', kind: 'plan', body: 'x' }, 'unknown-session'));
   await other.close();
+});
+test('notes redact high-confidence secrets without mangling git SHAs and support archive/delete quota', async (t) => {
+  const { w } = await fixture(t);
+  const gitSha = 'd0678e6a1b2c3d4e5f60718293a4b5c6d7e8f901';
+  const saved = w.remember({
+    title: 'Secrets',
+    kind: 'memory',
+    body: `commit ${gitSha}\ntoken sk-abcdefghijklmnopqrstuvwxyz1234\nAuthorization: Bearer my-super-secret-token-123456`,
+  });
+  assert.equal(saved.redacted, true);
+  const stored = w.note(saved.id);
+  assert.ok(stored.body.includes(gitSha));
+  assert.ok(!stored.body.includes('sk-abcdefghijklmnopqrstuvwxyz1234'));
+  assert.ok(!stored.body.includes('my-super-secret-token-123456'));
+
+  for (let i = 0; i < 99; i++) {
+    w.remember({ title: `Item ${i}`, kind: 'report', body: `body ${i}` });
+  }
+  assert.throws(() => w.remember({ title: 'Overflow', kind: 'report', body: 'full' }));
+  w.archiveNote(saved.id, true);
+  assert.equal(w.artifacts().length, 99);
+  assert.equal(w.artifacts({ includeArchived: true }).length, 100);
+  const extra = w.remember({ title: 'After archive', kind: 'plan', body: 'fits' });
+  assert.equal(w.artifacts({ kind: 'plan' }).length, 1);
+  assert.throws(() => w.archiveNote(saved.id, false));
+  w.deleteNote(extra.id);
+  assert.equal(w.archiveNote(saved.id, false).status, 'active');
+});
+test('corrupt state JSON files recover safely with backup without blocking startup or polling', async (t) => {
+  const { cfg } = await fixture(t);
+  for (const name of ['notes.json', 'events.json', 'conversations.json', 'refresh.json']) {
+    fs.writeFileSync(path.join(cfg.state, name), '{not valid json');
+  }
+  const recovered = new Workbench(cfg);
+  assert.deepEqual(recovered.artifacts(), []);
+  assert.doesNotThrow(() => recovered.state());
+  const backups = fs.readdirSync(cfg.state).filter((f) => f.includes('.corrupt-'));
+  assert.equal(backups.length, 4);
+  await recovered.close();
 });
 test('language service resolves cross-file definitions and semantic diagnostics', async (t) => {
   const { ws, write } = await fixture(t);

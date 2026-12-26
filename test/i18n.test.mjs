@@ -31,6 +31,8 @@ test('language packs have matching keys and placeholders; protocol and user data
   );
   assert.equal(zh('importTitle', { path: '$&{id}' }), '导入 $&{id}');
   assert.equal(zh.details({ command: 'review' }).命令, 'review');
+  assert.equal(zh.details({ mode: 'workspace' }).模式, '工作区模式');
+  assert.equal(english.details({ mode: 'workspace' }).Mode, 'Workspace mode');
   assert.deepEqual(
     zh.details({
       status: 'pending',

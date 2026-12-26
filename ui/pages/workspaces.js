@@ -76,7 +76,12 @@ export async function workspacePicker(ctx, suggested = undefined) {
   const confirmFolder = (choice) => {
     const { root: path, selection, projectId: target } = choice;
     const mode = choice.expectedMode || expectedMode;
-    const tips = { review: 'reviewRequired', sandbox: 'sandboxHint', turbo: 'turboHint' };
+    const tips = {
+      review: 'reviewRequired',
+      sandbox: 'sandboxHint',
+      workspace: 'workspaceHint',
+      turbo: 'turboHint',
+    };
     const warning = t('openWorkspaceWarning', {
       mode: modes[mode],
       effect: t(tips[mode]),

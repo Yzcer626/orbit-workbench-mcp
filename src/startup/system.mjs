@@ -6,7 +6,7 @@ import { load, save, ensure, hash, lockWorkspace } from '../common.mjs';
 import { base, home, init, configure } from './config.mjs';
 import { readEndpoint } from '../transport/endpoint.mjs';
 import { TerminalSandbox } from '../execution/sandbox.mjs';
-import { globalMode } from '../permissions.mjs';
+import { globalMode, isolatedMode } from '../permissions.mjs';
 import { installed, pinProfile } from './startup.mjs';
 import { sourceRoots } from '../conversations/transcripts.mjs';
 import { launch } from '../execution/browser.mjs';
@@ -87,12 +87,14 @@ export async function diagnostics(cfg) {
     browser,
     antigravity: installed(),
     commandMode: globalMode(cfg.storage),
-    sandbox:
-      globalMode(cfg.storage) !== 'sandbox'
-        ? 'None'
-        : (await new TerminalSandbox(cfg).probeAsync({ fresh: true }))
-          ? 'Verified'
-          : 'Unavailable',
+    sandbox: !isolatedMode(globalMode(cfg.storage))
+      ? 'None'
+      : (await new TerminalSandbox(cfg).probeAsync({
+            fresh: true,
+            network: globalMode(cfg.storage) === 'workspace',
+          }))
+        ? 'Verified'
+        : 'Unavailable',
     metadata,
     dependencies: Object.fromEntries(
       Object.keys(load(path.join(base, 'package.json')).dependencies).map((d) => [

@@ -172,9 +172,11 @@ function consoleRoute(route, write) {
   if (route === 'workspaces') return true;
   if (!write) return /^(state|checkpoints|diagnostics|(images|jobs|notes)\/[\w-]+)$/.test(route);
   return (
-    /^(permissions|preferences|launch|startup|startup\/default|stop)$/.test(route) ||
+    /^(permissions|preferences|launch|startup|startup\/default|stop|notes)$/.test(route) ||
     /^(auth\/(pair|local|oauth|reset)|conversations\/[a-z]+|checkpoints\/[\w-]+)$/.test(route) ||
-    /^(jobs\/[\w-]+\/stop|reviews\/[\w-]+\/(approve|deny))$/.test(route)
+    /^(jobs\/[\w-]+\/stop|reviews\/[\w-]+\/(approve|deny)|notes\/[\w-]+\/(update|archive|delete))$/.test(
+      route,
+    )
   );
 }
 const viewHeaders = (session, target) => ({

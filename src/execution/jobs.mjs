@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod';
-import { Permissions } from '../permissions.mjs';
+import { Permissions, isolatedMode } from '../permissions.mjs';
 import { TerminalSandbox } from './sandbox.mjs';
 import { translator } from '../../shared/i18n/index.js';
 import { promisify } from 'node:util';
@@ -66,11 +66,12 @@ export class Jobs {
   }
   start({ command, timeoutSec }, { session, branch, decision, parent }) {
     ensure(this.list().filter((j) => j.status === 'running').length < 4, 'At most four jobs can run');
-    const sandboxed = decision.mode === 'sandbox';
+    const sandboxed = isolatedMode(decision.mode);
+    const network = decision.mode === 'workspace';
     let invocation;
     if (sandboxed) {
-      ensure(this.sandbox.probe(), 'Terminal sandbox is unavailable');
-      invocation = this.sandbox.wrap({ executable: '/bin/sh', args: ['-c', command] });
+      ensure(this.sandbox.probe({ network }), 'Terminal sandbox is unavailable');
+      invocation = this.sandbox.wrap({ executable: '/bin/sh', args: ['-c', command] }, { network });
     } else invocation = shellInvocation(command);
     // Do not run an already prepared invocation under a different policy.
     this.gate.authorize(session, decision.mode);
@@ -108,7 +109,7 @@ export class Jobs {
       const child = spawn(executable, args, {
         windowsVerbatimArguments: windows && !job.decision.sandboxed,
         cwd: this.cfg.root,
-        env: trimmedEnv(),
+        env: trimmedEnv({ network: job.decision.mode === 'workspace' }),
         shell: false,
         windowsHide: true,
         detached: !windows,
@@ -212,7 +213,18 @@ export class Jobs {
   }
 }
 export async function git(ws, args, allowFailure = false) {
-  const env = { ...trimmedEnv(), GIT_LITERAL_PATHSPECS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_PAGER: 'cat' };
+  const policy = new Permissions(ws.cfg);
+  const { mode } = policy.evaluate({
+    expectedMode: ws.expectedMode,
+    external: ['push', 'worktree'].includes(args[0]),
+  });
+  const network = mode === 'workspace';
+  const env = {
+    ...trimmedEnv({ network }),
+    GIT_LITERAL_PATHSPECS: '1',
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_PAGER: 'cat',
+  };
   const options = {
     cwd: ws.root,
     env,
@@ -221,11 +233,6 @@ export async function git(ws, args, allowFailure = false) {
     maxBuffer: 1024 * 1024,
     encoding: 'utf8',
   };
-  const policy = new Permissions(ws.cfg);
-  const { mode } = policy.evaluate({
-    expectedMode: ws.expectedMode,
-    external: ['push', 'worktree'].includes(args[0]),
-  });
   const argv = [
     '--no-pager',
     '-c',
@@ -236,11 +243,12 @@ export async function git(ws, args, allowFailure = false) {
     'color.ui=false',
     ...args,
   ];
+  const isolate = mode === 'sandbox' || (mode === 'workspace' && args[0] !== 'worktree');
   let invocation = { executable: 'git', args: argv };
-  if (mode === 'sandbox') {
+  if (isolate) {
     const isolation = new TerminalSandbox(ws.cfg);
-    ensure(await isolation.probeAsync(), 'Terminal sandbox is unavailable');
-    invocation = await isolation.wrapAsync({ executable: '/usr/bin/git', args: argv });
+    ensure(await isolation.probeAsync({ network }), 'Terminal sandbox is unavailable');
+    invocation = await isolation.wrapAsync({ executable: '/usr/bin/git', args: argv }, { network });
   }
   policy.evaluate({ expectedMode: mode });
   try {
@@ -254,7 +262,7 @@ export async function git(ws, args, allowFailure = false) {
 async function repo(ws) {
   const root = (await git(ws, ['rev-parse', '--show-toplevel'])).trim();
   ensure(
-    ws.expectedMode === 'sandbox' ? root === '/workspace' : fs.realpathSync.native(root) === ws.root,
+    isolatedMode(ws.expectedMode) ? root === '/workspace' : fs.realpathSync.native(root) === ws.root,
     'Git tools require the repository root as the project',
   );
 }

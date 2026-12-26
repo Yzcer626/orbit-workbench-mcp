@@ -25,7 +25,7 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 
 ## 本机命令与浏览器配置
 
-命令无需注册。MCP `job_start` 在项目根目录启动非交互式 shell，控制台的「任务监控」用于查看日志和停止任务。`project_info` 返回 `permissions.mode` 和 `shell`（沙盒为 Linux `/bin/sh`，非沙盒 Windows 为 `cmd.exe`，其他平台为 `/bin/sh`）。按对应 shell 的语法引用路径和参数，不要在命令行中填写凭据。`job_start` 示例：
+命令无需注册。MCP `job_start` 在项目根目录启动非交互式 shell，控制台的「任务监控」用于查看日志和停止任务。`project_info` 返回 `permissions.mode` 和 `shell`（沙盒与工作区模式为 Linux `/bin/sh`，其他模式在 Windows 为 `cmd.exe`、在其他平台为 `/bin/sh`）。按对应 shell 的语法引用路径和参数，不要在命令行中填写凭据。`job_start` 示例：
 
 ```json
 { "command": "python -m pytest -q", "timeoutSec": 300 }
@@ -34,6 +34,7 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 - `command` 是一行完整命令，最长 8000 字符。`timeoutSec` 可省略，默认 180 秒，范围 1–14400 秒。不能另传工作目录、环境变量、批准标志或权限模式。最多 4 个并发任务，保留最近 40 个任务，日志返回末尾约 32,000 个字符。
 - `review`（审批模式）：每条命令都返回 `pending` 和审批 `id`。用户在本机批准后，调用 `review_status` 获取 `result.jobId`。拒绝、过期或取消的请求不会启动进程。
 - `sandbox`（沙盒模式）：在 Linux 或 Windows 的默认 WSL 2 发行版中用 bubblewrap 自动执行；可写目录是 `/workspace` 和临时空间，不能访问宿主网络。使用 Linux 工具链。推送、外部工作树与访问本机预览被拒绝，隔离失败不回退到宿主。
+- `workspace`（工作区模式）：与沙盒同样使用 bubblewrap 将文件和命令限制在 `/workspace` 与临时空间内运行（使用 Linux 工具链，隔离失败不回退到宿主），但允许命令联网，且不阻止推送、工作树和本机预览测试。
 - `turbo`（极速模式）：直接启动命令并返回 `done` 和 `result.jobId`，无需轮询审批。**这允许所有已授权客户端在所有项目上执行不受工作区限制的任意本机命令**。`done` 只表示已启动，要用 `job_logs` 检查执行结果。
 - 只有本机网页控制台或插件控制台可修改全局权限，设置保存在 `ORBIT_HOME/permissions.json`，默认目录为 `%LOCALAPPDATA%\OrbitWorkbench` 或 `~/.local/share/OrbitWorkbench`。旧版 `commands` 和 `workflows` 不再加载；不要传 `name`，也不要将旧的预设名称作为命令执行。
 
@@ -56,26 +57,26 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 
 ## 工具目录
 
-| 名称                                                | 用途                                                                                        |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `project_info`                                      | 全局权限模式、命令解释器、预览源、当前任务、笔记                                            |
-| `handoff_read`                                      | 无参数。只等待当前调用的本机单次交接；不能枚举会话、指定路径或传入会话 ID                   |
-| `list_files`                                        | 限定目录、深度和分页；文件夹名以 `/` 结尾                                                   |
-| `read_file` / `read_context`                        | 行号从 1 开始；后者一次最多读 8 份摘要                                                      |
-| `search_code`                                       | 字面匹配或 RE2 正则，支持目录、大小写、后缀过滤                                             |
-| `code_intelligence`                                 | `symbols`、`diagnostics`、`definition`、`references`、`completions`、`hover`；行列从 1 开始 |
-| `list_guides`                                       | 定位 AGENTS、GEMINI、CLAUDE、SKILL 和规则/工作流 Markdown；用 `read_file` 读取              |
-| `read_image` / `import_image`                       | 读取图片或导入新图片，支持 PNG/JPEG/WebP/GIF                                                |
-| `export_file`                                       | 在 MCP 会话内按偏移读取允许的文件，返回 Base64 分块，不生成公开链接                         |
-| `propose_changes`                                   | 提交批量编辑，可选 `verifyCommand` 指定写入后按全局权限执行的实际命令                       |
-| `review_list` / `review_status`                     | 查询本进程最近的审批记录；可等待最多 20 秒                                                  |
-| `checkpoint_list` / `checkpoint_restore`            | 最近 40 个检查点摘要、申请反向修改，不覆盖更新过的文件                                      |
-| `git_inspect` / `git_change`                        | 状态、历史、差异、分支和 Git 写操作；必须选择仓库根目录                                     |
-| `job_start` / `job_logs` / `job_stop`               | 请求启动命令、查询日志和退出码、直接停止 Orbit 自己启动的任务                               |
-| `browser_test`                                      | 隔离浏览器执行步骤，返回可访问性快照、截图、日志和网络摘要                                  |
-| `artifact_list` / `artifact_read` / `artifact_save` | 持久化 `plan`、`tasks`、`memory` 或 `report`，更新需带 `id` 和当前 `version`                |
+| 名称                                                                                         | 用途                                                                                               |
+| -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `project_info`                                                                               | 全局权限模式、命令解释器、预览源、当前任务、笔记                                                   |
+| `handoff_read`                                                                               | 无参数。只等待当前调用的本机单次交接；不能枚举会话、指定路径或传入会话 ID                          |
+| `list_files`                                                                                 | 限定目录、深度和分页；文件夹名以 `/` 结尾                                                          |
+| `read_file` / `read_context`                                                                 | 行号从 1 开始；后者一次最多读 8 份摘要                                                             |
+| `search_code`                                                                                | 字面匹配或 RE2 正则，支持目录、大小写、后缀过滤                                                    |
+| `code_intelligence`                                                                          | `symbols`、`diagnostics`、`definition`、`references`、`completions`、`hover`；行列从 1 开始        |
+| `list_guides`                                                                                | 定位 AGENTS、GEMINI、CLAUDE、SKILL 和规则/工作流 Markdown；用 `read_file` 读取                     |
+| `read_image` / `import_image`                                                                | 读取图片或导入新图片，支持 PNG/JPEG/WebP/GIF                                                       |
+| `export_file`                                                                                | 在 MCP 会话内按偏移读取允许的文件，返回 Base64 分块，不生成公开链接                                |
+| `propose_changes`                                                                            | 提交批量编辑，可选 `verifyCommand` 指定写入后按全局权限执行的实际命令                              |
+| `review_list` / `review_status`                                                              | 查询本进程最近的审批记录；可等待最多 20 秒                                                         |
+| `checkpoint_list` / `checkpoint_restore`                                                     | 最近 40 个检查点摘要、申请反向修改，不覆盖更新过的文件                                             |
+| `git_inspect` / `git_change`                                                                 | 状态、历史、差异、分支和 Git 写操作；必须选择仓库根目录                                            |
+| `job_start` / `job_logs` / `job_stop`                                                        | 请求启动命令、查询日志和退出码、直接停止 Orbit 自己启动的任务                                      |
+| `browser_test`                                                                               | 隔离浏览器执行步骤，返回可访问性快照、截图、日志和网络摘要                                         |
+| `artifact_list` / `artifact_read` / `artifact_save` / `artifact_archive` / `artifact_delete` | 持久化 `plan`、`tasks`、`memory` 或 `report`，支持过滤、归档与删除；更新需带 `id` 和当前 `version` |
 
-三种权限模式都注册完整工具集。Orbit 不限制每轮工具调用次数，客户端自身的限制不由 Orbit 控制。检查点只覆盖 Orbit 文件工具，不覆盖 Git、外部编辑器、命令或网页副作用。JS/TS 智能分析使用独立工作线程和虚拟文件系统，只读取可见源码及内置 TypeScript 库，不加载项目插件、`tsconfig`、`node_modules` 或外部类型，最多 400 份源码；可指定 `dir` 缩小范围。真实编译结果以项目命令为准。代码搜索和目录遍历有数量、大小或时间上限，大型项目请分目录查询。
+所有权限模式都注册完整工具集。Orbit 不限制每轮工具调用次数，客户端自身的限制不由 Orbit 控制。检查点只覆盖 Orbit 文件工具，不覆盖 Git、外部编辑器、命令或网页副作用。JS/TS 智能分析使用独立工作线程和虚拟文件系统，只读取可见源码及内置 TypeScript 库，不加载项目插件、`tsconfig`、`node_modules` 或外部类型，最多 400 份源码；可指定 `dir` 缩小范围。真实编译结果以项目命令为准。代码搜索和目录遍历有数量、大小或时间上限，大型项目请分目录查询。
 
 还提供资源 `orbit://project/info`，以及带 `task` 参数的 `implement`、`review`、`verify` 三个提示模板。它们需要客户端支持。
 
@@ -87,7 +88,7 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 
 ## 一次修改的生命周期
 
-审批模式下，读取、搜索、列目录、代码分析和 Git 检查也会返回 `pending`；由原客户端用相同 `id` 轮询 `review_status` 获取 `result`。沙盒和极速直接返回读取结果，编辑或恢复直接返回执行结果。下面以审批模式为例。
+审批模式下，读取、搜索、列目录、代码分析和 Git 检查也会返回 `pending`；由原客户端用相同 `id` 轮询 `review_status` 获取 `result`。沙盒、工作区和极速直接返回读取结果，编辑或恢复直接返回执行结果。下面以审批模式为例。
 
 1. 用 `read_file` 或 `read_context` 取得完整文件的 `sha256`，无需为获取哈希重复读取。对同一文件的多次替换按顺序塞进一个 `edits`。`find` 必须恰好命中一次；对统一使用 CRLF 的文件会自动适配换行符。
 2. `propose_changes` 输入示例（将散列占位符替换为实际值）：

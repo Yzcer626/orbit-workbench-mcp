@@ -9,7 +9,7 @@
 - **No plugin tab:** use the Windows App, not the IDE. [Load the plugin](antigravity.en.md), enable hooks and restart its MCP server. The console connects automatically. If it still asks for a plugin code, stop the old service and run the App launcher again.
 - **Conversation folder did not switch:** open Orbit from the conversation side pane in a single App window. Global, unknown and multi-folder contexts do not select a folder. Use the workspace name to switch manually.
 - **Can't switch:** stop active jobs. Confirm which service holds the target folder before stopping it. Every authorized client follows the switch.
-- **Sandbox unavailable:** run Doctor and check the [Linux or default WSL 2 prerequisites](permissions.en.md). Orbit does not fall back to the host.
+- **Sandbox or Workspace mode unavailable:** run Doctor and check the [Linux or default WSL 2 prerequisites](permissions.en.md). Orbit does not fall back to the host.
 - **Still running after closing a tab:** use `Ctrl+C` in the original terminal or `npm run stop` with the right profile. Revoke first to disconnect permanently. Stop your own proxy separately.
 
 ## Gemini, approvals and reconnection

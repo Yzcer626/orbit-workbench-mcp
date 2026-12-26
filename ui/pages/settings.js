@@ -26,10 +26,14 @@ export function choose(ctx, mode) {
   };
   if (mode === ctx.permissions.mode) return;
   if (mode === 'review') return apply();
-  const sandbox = mode === 'sandbox';
-  const title = t(sandbox ? 'enableSandbox' : 'enableTurbo');
-  ctx.confirm(title, t(sandbox ? 'sandboxWarning' : 'turboWarning'), apply, {
-    danger: !sandbox,
+  const [titleKey, bodyKey, danger] = {
+    sandbox: ['enableSandbox', 'sandboxWarning', false],
+    workspace: ['enableWorkspace', 'workspaceWarning', false],
+    turbo: ['enableTurbo', 'turboWarning', true],
+  }[mode];
+  const title = t(titleKey);
+  ctx.confirm(title, t(bodyKey), apply, {
+    danger,
     action: title,
   });
 }

@@ -294,6 +294,29 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
   );
   app.post('/api/jobs/:id/stop', async (req, res) => res.json(await auth.w.jobs.stop(req.params.id)));
   app.get('/api/notes/:id', (req, res) => res.json(auth.w.note(req.params.id)));
+  app.post('/api/notes', (req, res) =>
+    res.json(
+      auth.w.remember({ kind: req.body?.kind, title: req.body?.title, body: req.body?.body }, 'console'),
+    ),
+  );
+  app.post('/api/notes/:id/update', (req, res) =>
+    res.json(
+      auth.w.remember(
+        {
+          id: req.params.id,
+          version: req.body?.version,
+          kind: req.body?.kind,
+          title: req.body?.title,
+          body: req.body?.body,
+        },
+        'console',
+      ),
+    ),
+  );
+  app.post('/api/notes/:id/archive', (req, res) =>
+    res.json(auth.w.archiveNote(req.params.id, req.body?.archived !== false, 'console')),
+  );
+  app.post('/api/notes/:id/delete', (req, res) => res.json(auth.w.deleteNote(req.params.id, 'console')));
   app.get('/api/checkpoints', (_req, res) => res.json(auth.w.ws.list()));
   app.post('/api/checkpoints/:id', (req, res) =>
     res.json(

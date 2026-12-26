@@ -268,7 +268,11 @@ async function master(items, describe, detail, itemAction) {
   if (!items.length) return empty(t('empty'));
   const current = items.find((x) => x.id === selected[tab]) || items[0];
   if (selected[tab] !== current.id) delete selected[tab];
-  if (parentTab(tab) === 'reviews' && !matchMedia('(max-width:720px)').matches) selected[tab] = current.id;
+  if (
+    (parentTab(tab) === 'reviews' || ['notes', 'history'].includes(tab)) &&
+    !matchMedia('(max-width:720px)').matches
+  )
+    selected[tab] = current.id;
   const list = items.map((item) => {
     const entry = button(
       describe(item),

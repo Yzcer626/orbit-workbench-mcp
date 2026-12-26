@@ -292,3 +292,92 @@ test('TerminalSandbox wrap and wrapAsync report hard link path with pnpm hint an
   assert.equal(missing.probe({ fresh: true }), false);
   assert.equal(await missing.probeAsync({ fresh: true }), false);
 });
+
+test('workspace mode confines commands with network enabled, never falls back, and removes non-scope blocks', async (t) => {
+  const { cfg } = await fixture(t, {
+    browserOrigins: ['http://127.0.0.1:4320'],
+  });
+  const calls = [];
+  const unavailable = new Workbench(cfg, {
+    probe: (options) => {
+      calls.push(['probe', options]);
+      return false;
+    },
+    wrap: () => {
+      throw Error('unreachable');
+    },
+  });
+  t.after(() => unavailable.close());
+  mode(unavailable, 'workspace');
+  assert.equal(unavailable.info().shell, '/bin/sh');
+  assert.match(unavailable.info().sandbox, /bubblewrap · network$/);
+  assert.throws(() => unavailable.run(version), /sandbox is unavailable/);
+  assert.deepEqual(calls, [['probe', { network: true }]]);
+  assert.deepEqual(unavailable.permissions.evaluate({ external: true }), {
+    mode: 'workspace',
+    source: 'global',
+    action: 'run',
+    reason: 'Workspace files and commands only',
+  });
+  const edit = unavailable.propose({
+    title: 'workspace-write',
+    operations: [{ kind: 'create', path: 'note.txt', text: 'ok' }],
+    verifyCommand: version.command,
+  });
+  assert.equal(edit.status, 'done');
+  assert.equal(unavailable.ws.read('note.txt').text, 'ok');
+  assert.match(edit.result.verificationError, /sandbox is unavailable/);
+
+  const wrapped = [];
+  const available = new Workbench(cfg, {
+    probe: (options) => {
+      wrapped.push(['probe', options]);
+      return true;
+    },
+    wrap: (invocation, options) => {
+      wrapped.push(['wrap', invocation, options]);
+      return { executable: process.execPath, args: ['-e', 'console.log("wrapped-net")'] };
+    },
+  });
+  t.after(() => available.close());
+  const started = available.run({ command: 'echo hi' });
+  assert.equal(started.status, 'done');
+  const log = await available.jobs.logs(started.result.jobId, 5);
+  assert.equal(log.status, 'passed', log.log);
+  assert.ok(log.decision.sandboxed);
+  assert.match(log.log, /wrapped-net/);
+  assert.deepEqual(wrapped[0], ['probe', { network: true }]);
+  assert.deepEqual(wrapped[1], [
+    'wrap',
+    { executable: '/bin/sh', args: ['-c', 'echo hi'] },
+    { network: true },
+  ]);
+
+  const { TerminalSandbox } = await import('../src/execution/sandbox.mjs');
+  const real = new TerminalSandbox(cfg);
+  assert.ok(real.invocation(['/bin/sh', '-c', 'true']).args.includes('offline'));
+  assert.ok(real.invocation(['/bin/sh', '-c', 'true'], { network: true }).args.includes('net'));
+});
+
+test(
+  'live Linux / WSL workspace mode confines filesystem to /workspace while sharing network',
+  { skip: process.env.ORBIT_SANDBOX_TEST !== '1' },
+  async (t) => {
+    const { w, folder } = await fixture(t);
+    mode(w, 'workspace');
+    const outside = path.join(folder, 'outside');
+    fs.writeFileSync(outside, 'original');
+    const target =
+      process.platform === 'win32'
+        ? '/mnt/' + outside[0].toLowerCase() + outside.slice(2).replaceAll('\\', '/')
+        : outside;
+    const command = `pwd && printf '%s' "hello workspace" > local.txt && ! test -e /etc/passwd && ! test -e '${target}' && ! (echo changed > '${target}') && test -e /etc/resolv.conf`;
+    const job = w.run({ command }).result.jobId;
+    const result = await w.jobs.logs(job, 15);
+    assert.equal(result.status, 'passed', result.log);
+    assert.ok(result.decision.sandboxed);
+    assert.match(result.log, /\/workspace/);
+    assert.equal(w.ws.read('local.txt').text, 'hello workspace');
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'original');
+  },
+);

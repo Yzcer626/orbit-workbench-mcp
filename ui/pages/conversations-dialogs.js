@@ -304,11 +304,13 @@ export async function openPreviewDialog(
   sync();
   const useContext = chatCheck();
   useContext.checked = context;
-  const selected = data.artifacts.map((a) => {
-    const box = chatCheck();
-    box.checked = notes.includes(a.id);
-    return { id: a.id, box, node: el('label', 'flex', box, t.value('kind', a.kind) + ' · ' + a.title) };
-  });
+  const selected = data.artifacts
+    .filter((a) => a.status !== 'archived')
+    .map((a) => {
+      const box = chatCheck();
+      box.checked = notes.includes(a.id);
+      return { id: a.id, box, node: el('label', 'flex', box, t.value('kind', a.kind) + ' · ' + a.title) };
+    });
   const refreshPreview = (short = compact) => {
     for (const box of [useContext, ...selected.map((s) => s.box)]) box.disabled = true;
     return openPreviewDialog(

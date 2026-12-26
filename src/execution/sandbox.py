@@ -44,7 +44,9 @@ def socket_filter():
     return str(fd)
 
 
-root, platform, *command = sys.argv[1:]
+root, platform, network_mode, *command = sys.argv[1:]
+require(network_mode in ('offline', 'net'))
+share_net = network_mode == 'net'
 if platform == 'win32':
     require('microsoft-standard-wsl2' in os.uname().release.lower())
     actual = subprocess.check_output(['/usr/bin/wslpath', '-w', '.'], text=True).strip()
@@ -64,21 +66,61 @@ require(info.st_uid == 0 and not info.st_mode & 0o022)
 args = [binary, '--unshare-all', '--unshare-user', '--disable-userns',
         '--die-with-parent', '--new-session', '--clearenv', '--cap-drop', 'ALL',
         '--seccomp', socket_filter()]
+if share_net:
+    args.append('--share-net')
 for directory in ('/usr', '/bin', '/lib', '/lib64'):
     if os.path.exists(directory):
         args.extend(['--ro-bind', directory, directory])
+if share_net:
+    for entry in (
+        '/etc/resolv.conf',
+        '/etc/hosts',
+        '/etc/nsswitch.conf',
+        '/etc/gai.conf',
+        '/etc/services',
+        '/etc/protocols',
+        '/etc/ssl/certs',
+        '/etc/ssl/openssl.cnf',
+        '/etc/ssl/cert.pem',
+        '/etc/ca-certificates',
+        '/etc/ca-certificates.conf',
+        '/etc/pki/tls/certs',
+        '/etc/pki/tls/cert.pem',
+        '/etc/pki/ca-trust',
+    ):
+        if os.path.exists(entry):
+            args.extend(['--ro-bind', entry, entry])
 args.extend(['--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
              '--setenv', 'HOME', '/tmp', '--setenv', 'TMPDIR', '/tmp',
              '--setenv', 'PATH', '/usr/local/bin:/usr/bin:/bin',
              '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'GIT_TERMINAL_PROMPT', '0',
-             '--setenv', 'GIT_LITERAL_PATHSPECS', '1', '--setenv', 'GIT_OPTIONAL_LOCKS', '0',
-             '--bind', root, '/workspace', '--chdir', '/workspace', '--'])
+             '--setenv', 'GIT_LITERAL_PATHSPECS', '1', '--setenv', 'GIT_OPTIONAL_LOCKS', '0'])
+if share_net:
+    for var in (
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'ALL_PROXY',
+        'NO_PROXY',
+        'http_proxy',
+        'https_proxy',
+        'all_proxy',
+        'no_proxy',
+    ):
+        value = os.environ.get(var)
+        if value:
+            args.extend(['--setenv', var, value])
+args.extend(['--bind', root, '/workspace', '--chdir', '/workspace', '--'])
 if not command:
-    command = ['/bin/sh', '-ec', '''
+    net_check = (
+        'test "$(readlink /proc/self/ns/net)" = "$1"'
+        if share_net
+        else 'test "$(readlink /proc/self/ns/net)" != "$1"'
+    )
+    command = ['/bin/sh', '-ec', f'''
         test "$PWD" = /workspace
         test -w .
         test ! -e /etc/passwd
-        test "$(readlink /proc/self/ns/net)" != "$1"
+        {net_check}
         grep -q ' /workspace rw,' /proc/self/mountinfo
         grep -q ' /usr ro,' /proc/self/mountinfo
         grep -q '^Seccomp:[[:space:]]*2' /proc/self/status

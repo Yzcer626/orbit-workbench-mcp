@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { ensure, load, save } from './common.mjs';
 import { en } from '../shared/i18n/en.js';
 
-const mode = z.enum(['review', 'sandbox', 'turbo']);
+const mode = z.enum(['review', 'sandbox', 'workspace', 'turbo']);
+export const isolatedMode = (value) => value === 'sandbox' || value === 'workspace';
 const policy = z.strictObject({ version: z.literal(2), mode });
 const update = z.strictObject({
   mode,

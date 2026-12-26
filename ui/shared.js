@@ -5,7 +5,9 @@ export let t, modes;
 export function setLocale(locale) {
   t = translator(locale);
   document.documentElement.lang = t.locale;
-  modes = Object.fromEntries(['turbo', 'sandbox', 'review'].map((key) => [key, t.value('mode', key)]));
+  modes = Object.fromEntries(
+    ['turbo', 'workspace', 'sandbox', 'review'].map((key) => [key, t.value('mode', key)]),
+  );
 }
 setLocale(document.documentElement.lang);
 const symbols = {
@@ -29,6 +31,8 @@ const symbols = {
   info: 'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20 M12 11v6m0-10v.3',
   review: 'M6 9h12q2 0 2 2v9q0 2-2 2H6q-2 0-2-2v-9q0-2 2-2 M7 9V6a5 5 0 0 1 10 0v3 M12 14v2',
   sandbox: 'M12 2 3 5v6q0 8 9 11 9-3 9-11V5z M8 12l3 3 5-6',
+  workspace:
+    'M12 2 3 5v6q0 8 9 11 9-3 9-11V5z M8 11a4 4 0 1 0 8 0 4 4 0 1 0-8 0M8 11h8M12 7q-2.5 4 0 8 2.5-4 0-8',
   turbo: 'M12 2 3 5v6q0 8 9 11 9-3 9-11V5z M12 7v5m0 4v.2',
   check: 'm4 12 5 5L20 6',
   fork: 'M6 6v12m0-5q12 0 12-7 M4 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M16 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0M4 20a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
@@ -199,7 +203,12 @@ export function permissionMenu(root, p, choose) {
     menu.role = 'menu';
     menu.setAttribute('aria-label', title);
     trigger.setAttribute('aria-expanded', 'true');
-    const tips = { review: t('reviewRequired'), sandbox: t('sandboxHint'), turbo: t('turboHint') };
+    const tips = {
+      review: t('reviewRequired'),
+      sandbox: t('sandboxHint'),
+      workspace: t('workspaceHint'),
+      turbo: t('turboHint'),
+    };
     for (const key of Object.keys(modes)) {
       const line = el('div', 'choice flex', modes[key]);
       const b = button(

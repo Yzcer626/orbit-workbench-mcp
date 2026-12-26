@@ -73,10 +73,19 @@ export class TerminalSandbox {
   constructor(cfg) {
     this.cfg = cfg;
   }
-  invocation(command) {
+  invocation(command, { network = false } = {}) {
     const { root } = this.cfg;
     const python = '/usr/bin/python3';
-    const args = ['-I', '-S', '-c', launcher, root, process.platform, ...command];
+    const args = [
+      '-I',
+      '-S',
+      '-c',
+      launcher,
+      root,
+      process.platform,
+      network ? 'net' : 'offline',
+      ...command,
+    ];
     return windows
       ? {
           executable: path.join(process.env.SystemRoot, 'System32', 'wsl.exe'),
@@ -84,27 +93,27 @@ export class TerminalSandbox {
         }
       : { executable: python, args };
   }
-  wrap({ executable, args }) {
+  wrap({ executable, args }, options = {}) {
     checkTree(this.cfg.root);
-    return this.invocation([executable, ...args]);
+    return this.invocation([executable, ...args], options);
   }
-  async wrapAsync({ executable, args }) {
+  async wrapAsync({ executable, args }, options = {}) {
     await checkTreeAsync(this.cfg.root);
-    return this.invocation([executable, ...args]);
+    return this.invocation([executable, ...args], options);
   }
-  probe({ fresh = false } = {}) {
-    const key = `${this.cfg.root}\0${this.cfg.storage}`;
+  probe({ fresh = false, network = false } = {}) {
+    const key = `${this.cfg.root}\0${this.cfg.storage}\0${network ? 'net' : 'offline'}`;
     try {
       if (!canProbe(this.cfg)) {
         probeCache.delete(key);
         return false;
       }
       if (!fresh && probeCache.get(key) > Date.now()) return true;
-      const { executable, args } = this.invocation([]);
+      const { executable, args } = this.invocation([], { network });
       const ok =
         spawnSync(executable, args, {
           cwd: this.cfg.root,
-          env: trimmedEnv(),
+          env: trimmedEnv({ network }),
           stdio: 'ignore',
           windowsHide: true,
           timeout: 15000,
@@ -117,18 +126,18 @@ export class TerminalSandbox {
       return false;
     }
   }
-  async probeAsync({ fresh = false } = {}) {
-    const key = `${this.cfg.root}\0${this.cfg.storage}`;
+  async probeAsync({ fresh = false, network = false } = {}) {
+    const key = `${this.cfg.root}\0${this.cfg.storage}\0${network ? 'net' : 'offline'}`;
     try {
       if (!canProbe(this.cfg)) {
         probeCache.delete(key);
         return false;
       }
       if (!fresh && probeCache.get(key) > Date.now()) return true;
-      const { executable, args } = this.invocation([]);
+      const { executable, args } = this.invocation([], { network });
       await execFileAsync(executable, args, {
         cwd: this.cfg.root,
-        env: trimmedEnv(),
+        env: trimmedEnv({ network }),
         windowsHide: true,
         timeout: 15000,
         maxBuffer: 4096,

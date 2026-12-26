@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { ensure, hash, load, save, uid } from '../common.mjs';
+import { ensure, hash, loadSafe, save, uid } from '../common.mjs';
 import { projectState } from '../startup/config.mjs';
 import { sourcePath, nativeId, coversTranscript, transcriptKey } from './transcripts.mjs';
 
@@ -36,7 +36,10 @@ export function signalHistory(cfg, host, event) {
 function notifyHistory(cfg, host, event) {
   const { conversationId, transcriptPath: file } = event;
   const start = eventName(event) !== 'Stop';
-  const sources = load(path.join(cfg.state, 'conversations.json'), {}).sources || [];
+  const sources =
+    loadSafe(path.join(cfg.state, 'conversations.json'), {}, (v) =>
+      v && typeof v === 'object' && !Array.isArray(v) ? v : ensure(false, 'Invalid conversations'),
+    ).sources || [];
   const source = sources.find((s) => {
     if (s.host !== host) return false;
     try {
@@ -51,7 +54,12 @@ function notifyHistory(cfg, host, event) {
   const hintFile = path.join(cfg.state, 'refresh.json');
   const hint = { revision: uid(), source: source.id, key: transcriptKey(cfg, host, file) };
   // A background Stop must not steal focus, even if it arrives before Orbit polls.
-  const focus = host === 'app' && start ? hint : load(hintFile, {}).focus;
+  const focus =
+    host === 'app' && start
+      ? hint
+      : loadSafe(hintFile, {}, (v) =>
+          v && typeof v === 'object' && !Array.isArray(v) ? v : ensure(false, 'Invalid hint'),
+        ).focus;
   save(hintFile, { ...hint, focus });
 }
 async function readEvent() {

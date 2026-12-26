@@ -50,9 +50,24 @@ export function atomic(file, content, mode = 0o600) {
 export function load(file, fallback) {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : fallback;
 }
+export function loadSafe(file, fallback, parse = (v) => v) {
+  if (!fs.existsSync(file)) return fallback;
+  try {
+    const value = parse(load(file));
+    return value === undefined ? fallback : value;
+  } catch {
+    try {
+      fs.renameSync(file, `${file}.corrupt-${Date.now()}.json`);
+    } catch {
+      /* Best-effort backup of corrupt file; never mask fallback recovery. */
+    }
+    console.warn('Orbit: recovered corrupt state file:', path.basename(file));
+    return fallback;
+  }
+}
 export const save = (file, value) => atomic(file, JSON.stringify(value, null, 2) + '\n');
 export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-export function trimmedEnv() {
+export function trimmedEnv({ network = false } = {}) {
   const allow = new Set([
     'path',
     'pathext',
@@ -74,6 +89,7 @@ export function trimmedEnv() {
     'programdata',
     'homedrive',
     'homepath',
+    ...(network ? ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'] : []),
   ]);
   return {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => allow.has(key.toLowerCase()))),

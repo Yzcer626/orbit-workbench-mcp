@@ -8,11 +8,12 @@ Choose a preset in the bottom bar or under **Settings → Access policy → Perm
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Approval (default)** | Review directory and file access, commands, Git operations, restores and browser tests individually. Verification needs separate approval. **Approved commands run as your OS user, outside a sandbox.**                                                       |
 | **Sandbox**            | Automatic workspace reads and writes. Commands run in `/workspace` without network access or external writes. Pushes, external worktrees and host previews are blocked. If isolation fails, Orbit refuses to run the command rather than retrying on the host. |
+| **Workspace**          | Automatic workspace reads and writes. Commands run in `/workspace` without external writes, while network access, pushes, worktrees and local previews are allowed. If isolation fails, Orbit refuses to run the command rather than retrying on the host.     |
 | **Turbo**              | Automatic file access, commands and Git operations. **Commands run as your OS user and can access the network and modify files outside the workspace.** Only enable this if you trust every connected client.                                                  |
 
-Sandbox mode requires Linux or the default WSL 2 distribution on Windows, with `/bin/sh`, your toolchain, Python 3, libseccomp and `/usr/bin/bwrap`. Check **Settings → Doctor**. [Security boundaries](../SECURITY.en.md)
+Sandbox and Workspace modes require Linux or the default WSL 2 distribution on Windows, with `/bin/sh`, your toolchain, Python 3, libseccomp and `/usr/bin/bwrap`. Check **Settings → Doctor**. [Security boundaries](../SECURITY.en.md)
 
-**Push to `origin` requires approval in Approval mode, is blocked in Sandbox and runs immediately in Turbo.** There is no `readOnly` or `allowPush` switch. The demo uses the same policy as every other workspace.
+**Push to `origin` requires approval in Approval mode, is blocked in Sandbox, and runs immediately in Workspace and Turbo.** There is no `readOnly` or `allowPush` switch. The demo uses the same policy as every other workspace.
 
 ## Approvals and recovery
 
