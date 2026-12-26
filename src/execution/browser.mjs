@@ -139,27 +139,40 @@ export async function browserTest(cfg, { url, steps = [], mobile = false }, sign
     } catch (e) {
       failure = errorText(e);
     }
-    previewUrl(cfg, page.url());
-    const snapshot = await page
-      .locator('body')
-      .ariaSnapshot({ timeout: 2000 })
-      .catch(() => '');
-    const data = await page.screenshot({
-      type: 'jpeg',
-      quality: 76,
-      animations: 'disabled',
-      timeout: 5000,
-    });
+    let allowed = true;
+    try {
+      previewUrl(cfg, page.url());
+    } catch (e) {
+      allowed = false;
+      failure ??= errorText(e);
+    }
+    const snapshot = allowed
+      ? await page
+          .locator('body')
+          .ariaSnapshot({ timeout: 2000 })
+          .catch(() => '')
+      : '';
+    const data = allowed
+      ? await page
+          .screenshot({
+            type: 'jpeg',
+            quality: 76,
+            animations: 'disabled',
+            timeout: 5000,
+          })
+          .catch(() => null)
+      : null;
+    const title = allowed ? await page.title().catch(() => '') : '';
     return {
       passed: !failure,
       failure,
       trace,
-      title: clip(await page.title(), 300),
+      title: clip(title, 300),
       url: cleanUrl(page.url()),
       snapshot: clip(snapshot, 10000),
       network,
       console: consoleLog,
-      image: { type: 'image', mimeType: 'image/jpeg', data: data.toString('base64') },
+      ...(data ? { image: { type: 'image', mimeType: 'image/jpeg', data: data.toString('base64') } } : {}),
     };
   } finally {
     clearTimeout(timer);

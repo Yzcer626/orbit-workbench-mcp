@@ -44,7 +44,15 @@ export async function portAvailable(port) {
     server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
   });
 }
-export async function diagnostics(cfg) {
+const pendingDiagnostics = new Map();
+export function diagnostics(cfg) {
+  const existing = pendingDiagnostics.get(cfg.projectId);
+  if (existing) return existing;
+  const run = runDiagnostics(cfg).finally(() => pendingDiagnostics.delete(cfg.projectId));
+  pendingDiagnostics.set(cfg.projectId, run);
+  return run;
+}
+async function runDiagnostics(cfg) {
   const ports = {};
   for (const port of [cfg.adminPort, cfg.mcpPort])
     ports[port] = (await portAvailable(port)) ? 'free' : 'in use';

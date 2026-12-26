@@ -52,15 +52,29 @@ function notifyHistory(cfg, host, event) {
   ensure(source, 'Connect the source in the local console first');
   if (!start || fs.existsSync(file)) ensure(sourcePath(cfg, file) === file, 'Source path changed');
   const hintFile = path.join(cfg.state, 'refresh.json');
+  const prev = loadSafe(hintFile, {}, (v) =>
+    v && typeof v === 'object' && !Array.isArray(v) ? v : ensure(false, 'Invalid hint'),
+  );
   const hint = { revision: uid(), source: source.id, key: transcriptKey(cfg, host, file) };
   // A background Stop must not steal focus, even if it arrives before Orbit polls.
-  const focus =
-    host === 'app' && start
-      ? hint
-      : loadSafe(hintFile, {}, (v) =>
-          v && typeof v === 'object' && !Array.isArray(v) ? v : ensure(false, 'Invalid hint'),
-        ).focus;
-  save(hintFile, { ...hint, focus });
+  const focus = host === 'app' && start ? hint : prev.focus;
+  const prior = Array.isArray(prev.events)
+    ? prev.events
+    : prev.source && prev.key
+      ? [{ revision: prev.revision, source: prev.source, key: prev.key }]
+      : [];
+  const events = [
+    hint,
+    ...prior.filter(
+      (e) =>
+        e &&
+        typeof e === 'object' &&
+        e.source &&
+        e.key &&
+        !(e.source === hint.source && e.key === hint.key),
+    ),
+  ].slice(0, 20);
+  save(hintFile, { ...hint, focus, events });
 }
 async function readEvent() {
   let text = '';

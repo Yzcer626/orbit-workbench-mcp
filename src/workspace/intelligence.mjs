@@ -91,11 +91,16 @@ async function analyze({ params, files }) {
   const source = program.getSourceFile(target);
   ensure(source, 'Cannot parse this file');
   const loc = (file, start) => {
-    const p = program.getSourceFile(file).getLineAndCharacterOfPosition(start);
+    const sf = program.getSourceFile(file);
+    if (!sf) return null;
+    const clamped = Math.max(0, Math.min(start ?? 0, sf.text.length));
+    const p = sf.getLineAndCharacterOfPosition(clamped);
+    const stdlib = file.startsWith('/stdlib/');
     return {
       path: file.startsWith(root) ? file.slice(root.length) : file,
       line: p.line + 1,
       column: p.character + 1,
+      ...(stdlib ? { stdlib: true } : {}),
     };
   };
   if (params.action === 'diagnostics')
@@ -123,6 +128,12 @@ async function analyze({ params, files }) {
     return out;
   }
   ensure(params.line && params.column, 'Provide a 1-based line and column');
+  const lineStarts = source.getLineStarts();
+  ensure(params.line >= 1 && params.line <= lineStarts.length, 'Line out of range');
+  const lineStart = lineStarts[params.line - 1];
+  const lineEnd = params.line < lineStarts.length ? lineStarts[params.line] : source.text.length;
+  const lineLength = source.text.slice(lineStart, lineEnd).replace(/\r?\n$/, '').length;
+  ensure(params.column >= 1 && params.column <= lineLength + 1, 'Column out of range');
   const pos = source.getPositionOfLineAndCharacter(params.line - 1, params.column - 1);
   if (params.action === 'hover') {
     const info = ls.getQuickInfoAtPosition(target, pos);
@@ -144,9 +155,10 @@ async function analyze({ params, files }) {
     params.action === 'definition'
       ? ls.getDefinitionAtPosition(target, pos)
       : ls.getReferencesAtPosition(target, pos);
-  return (refs || [])
-    .slice(0, 150)
-    .map((r) => ({ ...loc(r.fileName, r.textSpan.start), name: r.name, write: r.isWriteAccess }));
+  return (refs || []).slice(0, 150).flatMap((r) => {
+    const place = loc(r.fileName, r.textSpan.start);
+    return place ? [{ ...place, name: r.name, write: r.isWriteAccess }] : [];
+  });
 }
 if (!isMainThread && workerData?.files)
   analyze(workerData)

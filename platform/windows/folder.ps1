@@ -54,7 +54,7 @@ $window = [Windows.Markup.XamlReader]::Parse(@"
     </DockPanel>
     <TextBlock Name="Status" FontSize="13" MinHeight="20" Margin="0,6,0,12" TextWrapping="Wrap"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-      <Button Content="{Binding cancel}" IsCancel="True" Margin="0,0,8,0"/>
+      <Button Name="Cancel" Content="{Binding cancel}" IsCancel="True" Margin="0,0,8,0"/>
       <Button Name="Next" Content="{Binding next}" IsEnabled="False" IsDefault="True"
               Foreground="White" Background="#4958A5" BorderBrush="#4958A5"/>
     </StackPanel>
@@ -109,7 +109,10 @@ $folder.Add_TextChanged({
     if ($folder.Text.Trim()) { $timer.Start() }
 })
 $timer.Add_Tick({ $null = Test-Folder })
-$folder.Add_LostKeyboardFocus({ $null = Test-Folder })
+$cancel = $window.FindName('Cancel')
+$folder.Add_LostKeyboardFocus({
+    if ($_.NewFocus -ne $cancel) { $null = Test-Folder }
+})
 $folder.Add_KeyDown({
     if ($_.Key -eq 'Return') {
         $_.Handled = $true
@@ -123,7 +126,15 @@ $window.FindName('Browse').Add_Click({
         $picker.Description = $labels.title
         $picker.ShowNewFolderButton = $false
         if ($next.IsEnabled) { $picker.SelectedPath = Test-Folder }
-        if ($picker.ShowDialog() -eq [Windows.Forms.DialogResult]::OK) {
+        $handle = [Windows.Interop.WindowInteropHelper]::new($window).Handle
+        $owner = [Windows.Forms.NativeWindow]::new()
+        $owner.AssignHandle($handle)
+        try {
+            $result = $picker.ShowDialog($owner)
+        } finally {
+            $owner.ReleaseHandle()
+        }
+        if ($result -eq [Windows.Forms.DialogResult]::OK) {
             $folder.Text = $picker.SelectedPath
             Submit-Folder
         }

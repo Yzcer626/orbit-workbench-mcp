@@ -3,7 +3,7 @@ import path from 'node:path';
 import { portAvailable } from '../startup/system.mjs';
 import { configure, base as installation } from '../startup/config.mjs';
 import os from 'node:os';
-import { ensure, hash, inside, save } from '../common.mjs';
+import { ensure, hash, inside, removeIfExists, save } from '../common.mjs';
 import { git, inspectGit } from '../execution/jobs.mjs';
 import { Conversations } from '../conversations/conversations.mjs';
 import { en } from '../../shared/i18n/en.js';
@@ -77,19 +77,34 @@ export async function createWorktree(w, plan, params, expectedMode) {
   ensure(JSON.stringify(next.base) === JSON.stringify(plan.base), 'Git state changed; preview again');
   w.permissions.evaluate({ external: true, expectedMode });
   await git(w.ws, ['worktree', 'add', '-b', plan.gitBranch, '--', plan.target, plan.base.head]);
-  const cfg = configure(plan.config, w.cfg.storage);
-  ensure(cfg.root === plan.target, 'Worktree path changed');
-  const filename = path.join(cfg.storage, 'profiles', `${hash(cfg.root).slice(0, 24)}.json`);
-  fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
-  ensure(!fs.existsSync(filename), 'Existing profile: review the new worktree manually');
-  save(filename, plan.config);
-  new Conversations(cfg).retain(plan.snapshot);
-  return {
-    workspace: cfg.root,
-    projectId: cfg.projectId,
-    filename,
-    adminPort: cfg.adminPort,
-    mcpPort: cfg.mcpPort,
-    branch: plan.branch,
-  };
+  let createdProfile;
+  try {
+    const cfg = configure(plan.config, w.cfg.storage);
+    ensure(cfg.root === plan.target, 'Worktree path changed');
+    const filename = path.join(cfg.storage, 'profiles', `${hash(cfg.root).slice(0, 24)}.json`);
+    fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+    ensure(!fs.existsSync(filename), 'Existing profile: review the new worktree manually');
+    save(filename, plan.config);
+    createdProfile = filename;
+    new Conversations(cfg).retain(plan.snapshot);
+    return {
+      workspace: cfg.root,
+      projectId: cfg.projectId,
+      filename,
+      adminPort: cfg.adminPort,
+      mcpPort: cfg.mcpPort,
+      branch: plan.branch,
+    };
+  } catch (err) {
+    if (createdProfile) {
+      try {
+        removeIfExists(createdProfile);
+      } catch {
+        /* Best-effort rollback */
+      }
+    }
+    await git(w.ws, ['worktree', 'remove', '--force', '--', plan.target], true).catch(() => {});
+    await git(w.ws, ['branch', '-D', '--', plan.gitBranch], true).catch(() => {});
+    throw err;
+  }
 }

@@ -85,7 +85,8 @@ export function discover(cfg, source, hint = {}) {
   // A shared brain can contain logs without workspace metadata. Filter scoped
   // sources by validated hook keys before opening any transcript.
   const allowed = source.activity && new Set(source.activity);
-  for (const event of [hint, hint.focus]) if (event?.source === source.id) allowed?.add(event.key);
+  const hintEvents = [hint, hint.focus, ...(Array.isArray(hint.events) ? hint.events : [])];
+  for (const event of hintEvents) if (event?.source === source.id && event.key) allowed?.add(event.key);
   const candidates = fs
     .readdirSync(dir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && uuid.test(e.name))
@@ -278,22 +279,28 @@ function scanCompleteLines(fd, startOffset, checkSize, onLine, hasher) {
 // When Antigravity truncates visible USER_INPUT or PLANNER_RESPONSE content in
 // transcript.jsonl, hydrate only those step indices from the sibling
 // transcript_full.jsonl without caching the full raw file in memory.
-function hydrateTruncated(cfg, file, data, expectedId) {
-  if (!data.truncated?.length) return;
+function fullTranscriptInfo(cfg, file, remaining = Infinity) {
   const fullFile = path.join(path.dirname(file), 'transcript_full.jsonl');
-  if (!fs.existsSync(fullFile)) return;
+  if (!fs.existsSync(fullFile)) return null;
   let stat;
   try {
-    if (sourcePath(cfg, fullFile) !== fullFile) return;
+    if (sourcePath(cfg, fullFile) !== fullFile) return null;
     stat = fs.lstatSync(fullFile);
   } catch {
-    return;
+    return null;
   }
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_TRANSCRIPT_BYTES) return;
-  const fullVersion = [stat.dev, stat.ino, stat.birthtimeMs, stat.ctimeMs, stat.mtimeMs, stat.size].join(
-    ':',
-  );
-  if (data.fullVersion === fullVersion) return;
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_TRANSCRIPT_BYTES || stat.size > remaining)
+    return null;
+  return {
+    fullFile,
+    fullVersion: [stat.dev, stat.ino, stat.birthtimeMs, stat.ctimeMs, stat.mtimeMs, stat.size].join(':'),
+  };
+}
+function hydrateTruncated(cfg, file, data, expectedId, remaining = Infinity, info) {
+  if (!data.truncated?.length) return;
+  const target = info ?? fullTranscriptInfo(cfg, file, remaining);
+  if (!target || data.fullVersion === target.fullVersion) return;
+  const { fullFile, fullVersion } = target;
   const needed = new Map();
   for (const item of data.truncated) {
     const list = needed.get(item.step) || [];
@@ -349,8 +356,10 @@ export function readTranscript(cfg, file, old, remaining = Infinity) {
   const version = [stamp, stat.ctimeMs, stat.mtimeMs, stat.size].join(':');
   if (old?.version === version) {
     if (!old.truncated?.length) return old;
+    const info = fullTranscriptInfo(cfg, file, remaining - old.size);
+    if (!info || old.fullVersion === info.fullVersion) return old;
     const data = structuredClone(old);
-    hydrateTruncated(cfg, file, data, nativeId(file));
+    hydrateTruncated(cfg, file, data, nativeId(file), remaining - old.size, info);
     return data;
   }
   const expectedId = nativeId(file);
@@ -392,7 +401,7 @@ export function readTranscript(cfg, file, old, remaining = Infinity) {
   } finally {
     fs.closeSync(fd);
   }
-  hydrateTruncated(cfg, file, data, expectedId);
+  hydrateTruncated(cfg, file, data, expectedId, remaining - totalBytes);
   return {
     ...data,
     size: totalBytes,

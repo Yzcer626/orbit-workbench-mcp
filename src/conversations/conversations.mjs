@@ -102,10 +102,11 @@ export class Conversations {
   }
   poll() {
     const hint = loadSafe(this.hintFile, {}, parseHint);
+    const events = [hint, ...(Array.isArray(hint.events) ? hint.events : [])];
     if (
       hint.revision &&
       hint.revision !== this.revision &&
-      this.data.sources.some((s) => s.id === hint.source)
+      events.some((e) => e?.source && this.data.sources.some((s) => s.id === e.source))
     )
       this.refresh();
     return this.revision;
@@ -116,6 +117,9 @@ export class Conversations {
     let remaining = 96 * 1024 * 1024;
     const next = new Map();
     const focus = hint.focus;
+    const hintEvents = [hint, focus, ...(Array.isArray(hint.events) ? hint.events : [])].filter(
+      (e) => e && typeof e === 'object' && e.source && e.key,
+    );
     let changed = false;
     this.errors = [];
     for (const source of this.data.sources) {
@@ -126,7 +130,7 @@ export class Conversations {
             const log = readTranscript(this.cfg, file, this.index.get(key)?.log, remaining);
             remaining -= log.size;
             const focused = source.id === focus?.source && key === focus.key;
-            const matched = focused || (source.id === hint.source && key === hint.key);
+            const matched = focused || hintEvents.some((e) => e.source === source.id && e.key === key);
             const id = log.nativeId
               ? hash([source.host, this.cfg.projectId, log.nativeId].join('\0'))
               : key;
@@ -162,6 +166,27 @@ export class Conversations {
       }
     }
     this.index = next;
+    if (!this.errors.length) {
+      for (const source of this.data.sources) {
+        if (!Array.isArray(source.activity)) continue;
+        const activeKeys = new Set(hintEvents.filter((e) => e.source === source.id).map((e) => e.key));
+        const filtered = source.activity.filter((k) => next.has(k) || activeKeys.has(k));
+        if (filtered.length !== source.activity.length) {
+          source.activity = filtered;
+          changed = true;
+        }
+      }
+      const validIds = new Set([
+        ...[...next.values()].map((c) => c.id),
+        ...this.data.branches.map((b) => b.id),
+      ]);
+      for (const id of Object.keys(this.data.meta)) {
+        if (!validIds.has(id)) {
+          delete this.data.meta[id];
+          changed = true;
+        }
+      }
+    }
     if (changed) this.persist();
     return this.list(locale);
   }
@@ -272,9 +297,16 @@ export class Conversations {
       'Select two different native IDs from the same host',
     );
     ensure(Number.isInteger(turn) && original.turns[turn - 1]?.complete, 'Select a complete parent turn');
-    for (let cursor = original; cursor;) {
+    const visited = new Set();
+    for (let cursor = original; cursor && !visited.has(cursor.id);) {
+      visited.add(cursor.id);
       ensure(cursor.id !== id, 'Circular parent relationship');
-      cursor = cursor.parent ? this.get(cursor.parent) : null;
+      if (!cursor.parent) break;
+      try {
+        cursor = this.get(cursor.parent);
+      } catch {
+        break;
+      }
     }
     this.data.meta[id] = {
       ...this.data.meta[id],

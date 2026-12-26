@@ -29,6 +29,14 @@ sealed class OrbitTray : ApplicationContext
     readonly TextBox address = new TextBox { ReadOnly = true, Dock = DockStyle.Fill };
     readonly Button copy = new Button { Text = "一键复制 MCP 网址", AutoSize = true };
     readonly ToolStripMenuItem copyItem = new ToolStripMenuItem("一键复制 MCP 网址");
+    long lastWriteTicks = -1;
+    long lastFileLength = -1;
+    bool hasRendered = false;
+
+    static string ClipTooltip(string value)
+    {
+        return value.Length > 63 ? value.Substring(0, 62) + "…" : value;
+    }
 
     OrbitTray(Process parent, string stateFile)
     {
@@ -55,7 +63,7 @@ sealed class OrbitTray : ApplicationContext
         menu.Items.Add(state);
         menu.Items.Add("显示网址", null, ShowUrl);
         menu.Items.Add(copyItem);
-        menu.Opening += (s, e) => RefreshState();
+        menu.Opening += (s, e) => RefreshState(true);
         window.Icon = orbit;
         icon.Icon = orbit;
         icon.ContextMenuStrip = menu;
@@ -63,39 +71,59 @@ sealed class OrbitTray : ApplicationContext
         RefreshState();
         icon.Visible = true;
         timer.Tick += (s, e) => {
-            if (owner.HasExited) ExitThread();
+            bool exited = false;
+            try { exited = owner.HasExited; }
+            catch (Exception) { exited = true; }
+            if (exited) ExitThread();
             else RefreshState();
         };
         timer.Start();
     }
 
-    void RefreshState()
+    void RefreshState(bool force = false)
     {
-        Endpoint data = null;
+        long writeTicks = -1;
+        long fileLength = -1;
         try {
-            // Permit the service to atomically replace the file while it is open.
-            using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var reader = new StreamReader(stream))
-                data = json.Deserialize<Endpoint>(reader.ReadToEnd());
+            var info = new FileInfo(file);
+            if (info.Exists) {
+                writeTicks = info.LastWriteTimeUtc.Ticks;
+                fileLength = info.Length;
+            }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        catch (ArgumentException) { }
-        catch (InvalidOperationException) { }
-        var url = data == null || data.offline ? null : data.endpoint;
+        if (!force && hasRendered && writeTicks == lastWriteTicks && fileLength == lastFileLength) return;
+        lastWriteTicks = writeTicks;
+        lastFileLength = fileLength;
+        hasRendered = true;
+        Endpoint data = null;
+        if (writeTicks >= 0) {
+            try {
+                // Permit the service to atomically replace the file while it is open.
+                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream))
+                    data = json.Deserialize<Endpoint>(reader.ReadToEnd());
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+        }
+        var url = data == null || data.offline ? "" : (data.endpoint ?? "");
         copy.Enabled = copyItem.Enabled = !String.IsNullOrEmpty(url);
         if (address.Text != url) address.Text = url;
         var label = data == null ? "状态不可用" : data.offline ? "公网转发未开启" :
-            (url != null && url.StartsWith("http://127.0.0.1:") ? "仅限本机 · " : "") +
+            (url.StartsWith("http://127.0.0.1:") ? "仅限本机 · " : "") +
             "OAuth 登录授权：" + (data.oauthEnabled ? "已开启" : "已关闭");
         state.Text = label;
         status.Text = label + "    ·    在控制台「连接客户端」中查看";
-        icon.Text = "Orbit MCP  ·  " + label;
+        icon.Text = ClipTooltip("Orbit MCP · " + label);
     }
 
     void ShowUrl(object sender, EventArgs e)
     {
-        RefreshState();
+        RefreshState(true);
         window.Show();
         window.WindowState = FormWindowState.Normal;
         window.Activate();
@@ -104,7 +132,7 @@ sealed class OrbitTray : ApplicationContext
 
     void CopyUrl(object sender, EventArgs e)
     {
-        RefreshState();
+        RefreshState(true);
         if (!copy.Enabled) return;
         try { Clipboard.SetText(address.Text); }
         catch (System.Runtime.InteropServices.ExternalException) { ShowUrl(sender, e); }

@@ -24,8 +24,9 @@ function ready() {
 }
 
 async function prepareDependencies() {
+  if (ready()) return;
   // Two simultaneous double-clicks must never run npm ci over one another.
-  const lock = await lockWorkspace(base, 300000);
+  const lock = await lockWorkspace(`${base}#bootstrap`, 300000);
   try {
     if (ready()) return;
     console.log('Orbit · 正在安装工作台依赖 / Installing Orbit dependencies…');

@@ -61,13 +61,20 @@ export async function conversationWorkspace(id, database, storage) {
   return unknown;
 }
 
+const projectCache = new Map();
+
 // Resolve a home-screen project picker name to its local folder only when it
 // matches one unique directory across Orbit history and Antigravity's index.
 export async function projectWorkspace(name, database, storage) {
   if (typeof name !== 'string' || !name.trim() || /[\\/]/.test(name)) return unknown;
   const target = process.platform === 'win32' ? name.toLowerCase() : name;
+  const cacheKey = `${storage}\0${database}\0${target}`;
+  const cached = projectCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 3000) return cached.value;
   const matches = new Map();
   const consider = (dir) => {
+    const rawBase = path.basename(dir.replace(/[\\/]+$/, ''));
+    if ((process.platform === 'win32' ? rawBase.toLowerCase() : rawBase) !== target) return;
     try {
       const value = folder(dir, storage);
       const baseName = path.basename(value.root);
@@ -77,23 +84,36 @@ export async function projectWorkspace(name, database, storage) {
       // Ignore deleted or inaccessible folders.
     }
   };
-  const saved = load(path.join(storage, 'workspaces.json'), []);
+  let saved = [];
+  try {
+    saved = load(path.join(storage, 'workspaces.json'), []);
+  } catch {
+    // Ignore corrupt workspace history file.
+  }
   if (Array.isArray(saved)) {
     for (const entry of saved) {
       if (typeof entry === 'string') consider(entry);
       else if (typeof entry?.root === 'string') consider(entry.root);
     }
   }
-  try {
-    const profilesDir = path.join(storage, 'profiles');
-    if (fs.existsSync(profilesDir)) {
-      for (const file of fs.readdirSync(profilesDir)) {
-        if (!file.endsWith('.json')) continue;
+  const profilesDir = path.join(storage, 'profiles');
+  if (fs.existsSync(profilesDir)) {
+    let files = [];
+    try {
+      files = fs.readdirSync(profilesDir);
+    } catch {
+      files = [];
+    }
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue;
+      try {
         const profile = load(path.join(profilesDir, file), null);
         if (typeof profile?.root === 'string') consider(profile.root);
+      } catch {
+        // Ignore individual corrupt profile files.
       }
     }
-  } catch {}
+  }
   try {
     if (fs.existsSync(database)) {
       const { DatabaseSync } = await import('node:sqlite');
@@ -116,7 +136,10 @@ export async function projectWorkspace(name, database, storage) {
   } catch {
     // The local index can be busy or unavailable on older App versions.
   }
-  return matches.size === 1 ? [...matches.values()][0] : unknown;
+  const result = matches.size === 1 ? [...matches.values()][0] : unknown;
+  if (projectCache.size >= 32) projectCache.clear();
+  projectCache.set(cacheKey, { at: Date.now(), value: result });
+  return result;
 }
 
 export async function detectAntigravityWorkspace(storage = home) {
@@ -131,7 +154,7 @@ export async function detectAntigravityWorkspace(storage = home) {
         path.join(base, 'platform/windows/antigravity.ps1'),
         '-PanelContext',
       ],
-      { cwd: base, env: trimmedEnv(), windowsHide: true, timeout: 6000, maxBuffer: 1024 },
+      { cwd: base, env: trimmedEnv(), windowsHide: true, timeout: 6000, maxBuffer: 8192 },
     );
     const id = stdout.trim();
     const database = path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');

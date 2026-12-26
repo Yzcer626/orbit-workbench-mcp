@@ -100,16 +100,22 @@ export class Workspaces {
       }
     }
     const profilesDir = path.join(this.auth.cfg.storage, 'profiles');
-    try {
-      if (fs.existsSync(profilesDir)) {
-        for (const name of fs.readdirSync(profilesDir)) {
-          if (!name.endsWith('.json')) continue;
+    if (fs.existsSync(profilesDir)) {
+      let names = [];
+      try {
+        names = fs.readdirSync(profilesDir);
+      } catch {
+        names = [];
+      }
+      for (const name of names) {
+        if (!name.endsWith('.json')) continue;
+        try {
           const profile = load(path.join(profilesDir, name), null);
           if (typeof profile?.root === 'string') candidates.push(profile.root);
+        } catch {
+          // Ignore individual corrupt profile files when seeding workspace history.
         }
       }
-    } catch {
-      // Ignore unreadable profile directory when seeding workspace history.
     }
     for (const root of candidates) {
       if (this.visited.size >= maxRecent) break;
@@ -122,13 +128,14 @@ export class Workspaces {
       }
     }
   }
-  remember(cfg) {
+  remember(cfg, { persist = true } = {}) {
     const choice = workspaceChoice(cfg);
     const ordered = [[choice.projectId, choice]];
     for (const [id, item] of this.visited) {
       if (id !== choice.projectId && ordered.length < maxRecent) ordered.push([id, item]);
     }
     this.visited = new Map(ordered);
+    if (!persist) return;
     try {
       save(
         this.file,
@@ -196,7 +203,7 @@ export class Workspaces {
     const oldLock = this.lock;
     this.lock = lock;
     this.initialFollow = false;
-    this.remember(previous.cfg);
+    this.remember(previous.cfg, { persist: false });
     this.remember(next.cfg);
     startup.tickets.clear();
     auth.changeWorkspace(next);

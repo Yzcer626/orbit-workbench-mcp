@@ -65,7 +65,15 @@ async function command(args, { cli, launch, browser, timeout, warn }, origin) {
     async close() {
       stopping = true;
       if (child.connected) child.disconnect();
-      await closed;
+      const exited = await Promise.race([closed.then(() => true), pause(2000).then(() => false)]);
+      if (!exited) {
+        try {
+          child.kill();
+        } catch {
+          /* Child already exited. */
+        }
+        await Promise.race([closed, pause(500)]);
+      }
     },
   };
   let timer;

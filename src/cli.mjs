@@ -20,16 +20,32 @@ import { translator } from '../shared/i18n/index.js';
 
 const t = translator(preferredLocale(home));
 
-function currentConsole() {
+async function currentConsole() {
   const ports = fs.existsSync(home)
     ? fs
         .readdirSync(home)
         .map((name) => name.match(/^console-(\d{4,5})\.txt$/)?.[1])
         .filter(Boolean)
     : [];
-  ensure(ports.length, 'No running Orbit console.');
-  ensure(ports.length === 1, 'Multiple console links. Specify a project directory or --config.');
-  return { adminPort: Number(ports[0]), admin: 'http://127.0.0.1:' + ports[0] };
+  const live = [];
+  for (const port of ports) {
+    const admin = 'http://127.0.0.1:' + port;
+    try {
+      const url = new URL(fs.readFileSync(path.join(home, `console-${port}.txt`), 'utf8'));
+      if (url.origin !== admin || !url.hash) continue;
+      const res = await fetch(admin + '/api/startup', {
+        headers: { 'x-orbit-admin': url.hash.slice(1) },
+        redirect: 'error',
+        signal: AbortSignal.timeout(1000),
+      });
+      if (res.ok) live.push({ adminPort: Number(port), admin });
+    } catch {
+      /* Ignore stale or unreachable console link files. */
+    }
+  }
+  ensure(live.length, 'No running Orbit console.');
+  ensure(live.length === 1, 'Multiple console links. Specify a project directory or --config.');
+  return live[0];
 }
 function reportConnection(connection, remote, endpoint, funnel) {
   if (endpoint && !(remote && funnel?.error))
@@ -126,7 +142,7 @@ async function main() {
   }
   let cfg =
     ['stop', 'console'].includes(command) && !target && !values.config
-      ? currentConsole()
+      ? await currentConsole()
       : getConfig(filename);
   if (pinned) ensure(cfg.projectId === pinned.projectId, 'Invalid launch profile');
   if (root) ensure(cfg.root === root, 'Profile directory mismatch');
@@ -145,13 +161,22 @@ async function main() {
     const url = new URL(fs.readFileSync(link, 'utf8'));
     ensure(url.origin === cfg.admin, 'Unexpected endpoint');
     const headers = { 'x-orbit-admin': url.hash.slice(1) };
-    const state = await fetch(cfg.admin + '/api/state', { headers, redirect: 'error' });
+    const state = await fetch(cfg.admin + '/api/state', {
+      headers,
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
     ensure(state.ok, 'Cannot verify this workbench');
     const { root: project, startup } = await state.json();
     if (target || values.config)
       ensure(startup ? startup.identity === profileId(cfg) : project === cfg.root, 'Workspace mismatch');
     console.log(t('cli.stopping'), project);
-    const res = await fetch(cfg.admin + '/api/stop', { headers, method: 'POST', redirect: 'error' });
+    const res = await fetch(cfg.admin + '/api/stop', {
+      headers,
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
     ensure(res.ok, 'Cannot stop service');
     console.log(t('cli.stopRequested'));
     return;
@@ -179,8 +204,19 @@ async function main() {
   const detectWorkspace = autoWorkspace ? detectAntigravityWorkspace(cfg.storage) : undefined;
   const w = new Workbench(cfg);
   let service;
+  let closing = false;
+  const stop = async () => {
+    if (closing) return;
+    closing = true;
+    await service?.close();
+  };
+  const shutdown = () => {
+    stop()
+      .catch(() => {})
+      .finally(() => process.exit(0));
+  };
   try {
-    service = await serve(w, stdio, () => stop().finally(() => process.exit(0)), {
+    service = await serve(w, stdio, shutdown, {
       oneClick,
       publish: oneClick ? publish : undefined,
       workspace: pinned?.workspace,
@@ -200,26 +236,16 @@ async function main() {
     throw error;
   }
   const url = `${cfg.admin}/#${service.key}`;
-  let closing = false;
-  const stop = async () => {
-    if (closing) return;
-    closing = true;
-    await service.close();
-  };
   for (const signal of [
     'SIGINT',
     'SIGTERM',
     'SIGHUP',
     ...(process.platform === 'win32' ? ['SIGBREAK'] : []),
   ])
-    process.once(signal, () => {
-      stop().finally(() => process.exit(0));
-    });
+    process.once(signal, shutdown);
   if (stdio) {
     const api = buildMcp(w, 'stdio');
-    api.server.onclose = () => {
-      stop().finally(() => process.exit(0));
-    };
+    api.server.onclose = shutdown;
     process.stdin.once('end', () => {
       void api.close();
     });

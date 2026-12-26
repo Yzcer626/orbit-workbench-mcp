@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { base, profileId } from './config.mjs';
-import { ensure, load, save, token, trimmedEnv } from '../common.mjs';
+import { ensure, load, loadSafe, removeIfExists, save, token, trimmedEnv } from '../common.mjs';
 
 const schema = z.strictObject({
   openGemini: z.boolean(),
@@ -49,7 +49,16 @@ export function pinProfile(cfg, enabled, active = cfg) {
         workspace: { root: active.root, projectId: active.projectId },
       }),
     });
-  else if (pinnedProfile(cfg.storage)?.filename === cfg.filename) fs.unlinkSync(file);
+  else {
+    let matches = false;
+    try {
+      matches = pinnedProfile(cfg.storage)?.filename === cfg.filename;
+    } catch {
+      // Allow unpinning to clean up a corrupt launch.json.
+      matches = true;
+    }
+    if (matches) removeIfExists(file);
+  }
 }
 export async function runningProfile(cfg, link) {
   if (!fs.existsSync(link)) return false;
@@ -166,11 +175,15 @@ export class Startup {
     this.tickets = new Map();
     this.controller = new AbortController();
     const file = optionsFile(cfg);
-    const saved = load(file, null);
+    const saved = loadSafe(file, null, (v) => {
+      ensure(v && typeof v === 'object' && !Array.isArray(v), 'Invalid startup settings');
+      return v;
+    });
     // Older profiles could force Antigravity on regular starts. The launcher now decides.
     if (saved && typeof saved === 'object') delete saved.autoOpen;
-    this.options = schema.parse(saved ?? { ...defaults, reconnect: oneClick });
-    if (!saved && oneClick) save(file, this.options);
+    const parsed = saved ? schema.safeParse(saved) : null;
+    this.options = parsed?.success ? parsed.data : { ...defaults, reconnect: oneClick };
+    if ((!saved || !parsed?.success) && oneClick) save(file, this.options);
     this.status = 'idle';
   }
   get identity() {

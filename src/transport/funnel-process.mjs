@@ -9,13 +9,33 @@ if (process.connected) {
     windowsHide: true,
     stdio: ['ignore', 'inherit', 'inherit'],
   });
-  const stop = () => child.kill();
+  let forceTimer;
+  const stop = () => {
+    try {
+      child.kill();
+    } catch {
+      /* Child already exited. */
+    }
+    if (!forceTimer) {
+      forceTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* Ignore */
+        }
+        process.exit(0);
+      }, 1500);
+      forceTimer.unref();
+    }
+  };
   process.once('disconnect', stop);
   process.once('exit', stop);
   child.once('error', () => {
+    clearTimeout(forceTimer);
     process.exitCode = 1;
   });
   child.once('close', (code) => {
+    clearTimeout(forceTimer);
     process.off('exit', stop);
     process.off('disconnect', stop);
     if (process.connected) process.disconnect();

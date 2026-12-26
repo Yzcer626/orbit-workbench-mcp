@@ -3,7 +3,7 @@ import path from 'node:path';
 import ignore from 'ignore';
 import { RE2JS } from 're2js';
 import { createTwoFilesPatch } from 'diff';
-import { atomic, clip, ensure, hash, inside, load, now, save, uid } from '../common.mjs';
+import { atomic, clip, ensure, hash, inside, load, now, removeIfExists, save, uid } from '../common.mjs';
 
 const deny =
   /^(?:transcript\.jsonl|\.system_generated|\.gemini|\.git|\.hg|\.svn|\.ssh|\.gnupg|\.aws|\.azure|\.docker|\.kube|\.config|\.npmrc|\.netrc|_netrc|\.pypirc|\.yarnrc.*|\.env.*|\.gitconfig|\.git-credentials|\.orbit.*|id_(?:rsa|ed25519|ecdsa|dsa).*|.*\.(?:pem|key|pfx|p12|jks|keystore|kdbx|der|crt|sqlite3?|db)|.*(?:secret|credential|private[-_]?key|service[-_]?account|access[-_]?token).*|auth\.json|config\.local\..*|.*\.local\..*)$/i;
@@ -43,6 +43,7 @@ export class Workspace {
     this.root = cfg.root;
     this.filters = ignore().add(cfg.ignore);
     this.rules = new Map();
+    this.checkpointCache = new Map();
     this.checkpoints = path.join(cfg.state, 'checkpoints');
     fs.mkdirSync(this.checkpoints, { recursive: true, mode: 0o700 });
   }
@@ -369,19 +370,78 @@ export class Workspace {
       if (damaged) throw new Error(`Manual review required. Local checkpoint ${id}`);
       throw err;
     }
+    this.pruneCheckpoints();
     return { checkpoint: id, files: files.map((c) => ({ path: c.path, sha256: c.afterHash })) };
   }
+  pruneCheckpoints(limit = 40) {
+    try {
+      const entries = fs
+        .readdirSync(this.checkpoints)
+        .filter((f) => /^[a-f\d-]{36}\.json$/.test(f))
+        .flatMap((f) => {
+          try {
+            return [{ f, time: fs.statSync(path.join(this.checkpoints, f)).mtimeMs }];
+          } catch {
+            return [];
+          }
+        })
+        .sort((a, b) => b.time - a.time);
+      let kept = 0;
+      for (const { f } of entries) {
+        const full = path.join(this.checkpoints, f);
+        let status;
+        try {
+          status = load(full)?.status;
+        } catch {
+          // Leave unreadable files untouched rather than deleting potential recovery data.
+          continue;
+        }
+        if (status === 'manual-recovery') continue;
+        if (++kept > limit) {
+          try {
+            removeIfExists(full);
+            this.checkpointCache.delete(f);
+          } catch {
+            /* Best-effort pruning; never fail a completed edit. */
+          }
+        }
+      }
+    } catch {
+      /* Best-effort pruning; never fail a completed edit. */
+    }
+  }
   list() {
-    return fs
-      .readdirSync(this.checkpoints)
-      .filter((f) => /^[a-f\d-]{36}\.json$/.test(f))
-      .map((f) => ({ f, time: fs.statSync(path.join(this.checkpoints, f)).mtimeMs }))
-      .sort((a, b) => b.time - a.time)
-      .slice(0, 40)
-      .map(({ f }) => {
+    const names = fs.readdirSync(this.checkpoints).filter((f) => /^[a-f\d-]{36}\.json$/.test(f));
+    const present = new Set(names);
+    for (const key of this.checkpointCache.keys()) if (!present.has(key)) this.checkpointCache.delete(key);
+    const items = names
+      .flatMap((f) => {
+        try {
+          return [{ f, time: fs.statSync(path.join(this.checkpoints, f)).mtimeMs }];
+        } catch {
+          return [];
+        }
+      })
+      .sort((a, b) => b.time - a.time);
+    const out = [];
+    for (const { f, time } of items) {
+      if (out.length >= 40) break;
+      const cached = this.checkpointCache.get(f);
+      if (cached && cached.time === time) {
+        out.push(cached.entry);
+        continue;
+      }
+      try {
         const { files, ...info } = load(path.join(this.checkpoints, f));
-        return { ...info, files: files.map((c) => c.path) };
-      });
+        if (!Array.isArray(files)) continue;
+        const entry = { ...info, files: files.map((c) => c.path) };
+        this.checkpointCache.set(f, { time, entry });
+        out.push(entry);
+      } catch {
+        // Skip corrupt or partially written checkpoint files rather than breaking polling.
+      }
+    }
+    return out;
   }
   undo(id) {
     ensure(/^[a-f\d-]{36}$/.test(id), 'Invalid checkpoint ID');
