@@ -64,6 +64,41 @@ test('workspace path checks require an existing directory and never create or sw
   assert.equal(fs.existsSync(path.join(storage, 'data', next.projectId)), false);
 });
 
+test('browser folder picker endpoint returns selected path or cancelled state', async (t) => {
+  const f = await fixture(t);
+  f.cfg.filename = path.join(f.storage, 'service.json');
+  save(f.cfg.filename, f.raw);
+  const target = path.join(f.folder, 'picked workspace');
+  fs.mkdirSync(target);
+  const calls = [];
+  const service = await serve(f.w, false, undefined, {
+    oneClick: true,
+    pickFolder: async (locale, _signal, options) => {
+      calls.push({ locale, options });
+      return calls.length === 1 ? target : null;
+    },
+  });
+  t.after(() => service.close());
+  assert.equal((await fetch(f.cfg.admin + '/api/folders/pick', { method: 'POST' })).status, 401);
+  const post = (body) =>
+    fetch(f.cfg.admin + '/api/folders/pick', {
+      method: 'POST',
+      headers: {
+        'x-orbit-admin': service.key,
+        'content-type': 'application/json',
+        'x-orbit-locale': 'zh-CN',
+      },
+      body: JSON.stringify(body),
+    });
+  const first = await post({ initial: f.cfg.root });
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { root: target });
+  assert.deepEqual(calls[0], { locale: 'zh-CN', options: { direct: true, initial: f.cfg.root } });
+  const second = await post({});
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), { cancelled: true });
+});
+
 test('workspace selection protects a custom service config outside the state folder', async (t) => {
   const { cfg, folder, raw } = await fixture(t);
   const target = path.join(folder, 'custom');

@@ -149,6 +149,29 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
     if (stdio) return res.sendStatus(403);
     res.json({ projectId: auth.w.cfg.projectId, root: auth.w.cfg.root });
   });
+  let folderPicker;
+  app.post('/api/folders/pick', async (req, res) => {
+    if (req.panelView) return res.sendStatus(403);
+    folderPicker?.abort();
+    const controller = new AbortController();
+    folderPicker = controller;
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    const signal = startup
+      ? AbortSignal.any([controller.signal, startup.controller.signal])
+      : controller.signal;
+    try {
+      const initial = typeof req.body?.initial === 'string' ? req.body.initial : '';
+      const chosen = await spaces.panel.pickFolder(req.orbitLocale, signal, { direct: true, initial });
+      if (signal.aborted || res.writableEnded) return;
+      res.json(chosen ? { root: chosen } : { cancelled: true });
+    } finally {
+      res.off('close', onClose);
+      if (folderPicker === controller) folderPicker = undefined;
+    }
+  });
   app.post('/api/workspaces/pick', async (req, res) => {
     if (!startup) return res.sendStatus(403);
     res.json(

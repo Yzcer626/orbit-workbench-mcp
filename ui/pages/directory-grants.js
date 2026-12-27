@@ -20,6 +20,7 @@ export function directoryGrantsSection(ctx) {
   const isolated = ctx.permissions.mode === 'sandbox' || ctx.permissions.mode === 'workspace';
 
   const rootInput = /** @type {HTMLInputElement} */ (el('input'));
+  rootInput.id = 'grant-path';
   rootInput.autocomplete = 'off';
   rootInput.spellcheck = false;
   rootInput.placeholder = t('grantPathPlaceholder');
@@ -150,12 +151,42 @@ export function directoryGrantsSection(ctx) {
       })
     : [hint(t('grantEmpty'))];
 
+  let pathControl = field(t('grantPath'), rootInput);
+  if (ctx.platform?.browseFolder) {
+    const browseBtn = button(
+      t('browseFolder'),
+      async () => {
+        browseBtn.disabled = true;
+        try {
+          const picked = await ctx.platform.browseFolder(rootInput.value.trim());
+          if (picked?.root) {
+            rootInput.value = picked.root;
+            statusText.className = '';
+            statusText.textContent = '';
+          }
+        } catch (e) {
+          if (e?.name !== 'AbortError') {
+            statusText.className = 'danger';
+            statusText.textContent = t.message(e instanceof Error ? e.message : String(e));
+          }
+        } finally {
+          browseBtn.disabled = false;
+        }
+      },
+      'outline',
+      'folder',
+    );
+    const labelEl = el('label', '', t('grantPath'));
+    labelEl.htmlFor = rootInput.id;
+    pathControl = el('div', 'path-field', labelEl, el('div', 'path-picker', rootInput, browseBtn));
+  }
+
   return controlGroup(
     'folder',
     t('directoryGrants'),
     null,
     explain(t('grantSectionHint'), isolated ? t('grantSandboxNote') : ''),
-    field(t('grantPath'), rootInput),
+    pathControl,
     field(t('grantLabel'), labelInput),
     flex(
       scopeCheck(scopeRead, 'grantScope.read'),

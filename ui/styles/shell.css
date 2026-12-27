@@ -76,6 +76,23 @@ header {
   padding: 0 12px 10px;
   user-select: text;
 }
+.path-field {
+  display: grid;
+  gap: 5px;
+}
+.path-picker {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.path-picker input {
+  flex: 1;
+  min-width: 0;
+}
+.path-picker button {
+  flex: none;
+  white-space: nowrap;
+}
 .workspace-input input {
   padding: 9px 12px;
   background: var(--pop);

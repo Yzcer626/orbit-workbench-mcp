@@ -9,7 +9,7 @@ import { translator } from '../../shared/i18n/index.js';
 
 // Run the picker on the local desktop, not in the sandboxed App. No
 // command, path or executable is supplied by the iframe or the MCP caller.
-export async function pickFolder(locale, signal) {
+export async function pickFolder(locale, signal, { direct = false, initial = '' } = {}) {
   const unavailable = 'Could not open the Windows folder picker. Try again from the desktop.';
   ensure(process.platform === 'win32', unavailable);
   const t = translator(locale);
@@ -26,6 +26,10 @@ export async function pickFolder(locale, signal) {
     missing: t('error.folderMissing'),
     found: t('folderFound'),
   };
+  const env = { ...trimmedEnv(), ORBIT_PICK_LABELS: JSON.stringify(labels) };
+  if (direct) env.ORBIT_PICK_DIRECT = '1';
+  const candidate = typeof initial === 'string' ? initial.trim().replace(/^"(.*)"$/, '$1') : '';
+  if (candidate && !/^[\\/]{2}/.test(candidate)) env.ORBIT_PICK_INITIAL = candidate;
   try {
     const { stdout } = await promisify(execFile)(
       path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -40,14 +44,14 @@ export async function pickFolder(locale, signal) {
       {
         cwd: base,
         windowsHide: true,
-        env: { ...trimmedEnv(), ORBIT_PICK_LABELS: JSON.stringify(labels) },
+        env,
         signal,
         timeout: 300000,
       },
     );
     return stdout || null;
   } catch (error) {
-    if (error.killed || signal.aborted) return null;
+    if (error.killed || signal?.aborted) return null;
     throw new Error(unavailable);
   }
 }

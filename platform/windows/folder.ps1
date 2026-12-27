@@ -1,9 +1,33 @@
 # Windows PowerShell 5.1, STA. Keep all input on the desktop; stdout is only the chosen path.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName PresentationFramework, System.Windows.Forms
+Add-Type -AssemblyName System.Windows.Forms
 [Windows.Forms.Application]::EnableVisualStyles()
 $labels = ConvertFrom-Json $env:ORBIT_PICK_LABELS
+if ($env:ORBIT_PICK_DIRECT -eq '1') {
+    $owner = [Windows.Forms.Form]::new()
+    $owner.TopMost = $true
+    $owner.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen
+    $owner.Width = 0
+    $owner.Height = 0
+    $owner.ShowInTaskbar = $false
+    $picker = [Windows.Forms.FolderBrowserDialog]::new()
+    try {
+        $picker.Description = $labels.title
+        $picker.ShowNewFolderButton = $false
+        if ($env:ORBIT_PICK_INITIAL -and [IO.Directory]::Exists($env:ORBIT_PICK_INITIAL)) {
+            $picker.SelectedPath = $env:ORBIT_PICK_INITIAL
+        }
+        if ($picker.ShowDialog($owner) -eq [Windows.Forms.DialogResult]::OK) {
+            [Console]::Write($picker.SelectedPath)
+        }
+    } finally {
+        $picker.Dispose()
+        $owner.Dispose()
+    }
+    exit 0
+}
+Add-Type -AssemblyName PresentationFramework
 $window = [Windows.Markup.XamlReader]::Parse(@"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         Title="Orbit" Width="552" SizeToContent="Height" ResizeMode="NoResize"

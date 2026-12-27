@@ -1,6 +1,7 @@
 import { modal, t, el, icon, button, stack, flex, field, hint, explain, label, modes } from '../shared.js';
-function workspacePathInput({ api, close }, active, confirmFolder) {
+function workspacePathInput({ api, close, platform }, active, confirmFolder) {
   const folder = el('input');
+  folder.id = 'workspace-path';
   folder.autocomplete = 'off';
   folder.spellcheck = false;
   folder.placeholder = t('workspacePlaceholder');
@@ -11,7 +12,12 @@ function workspacePathInput({ api, close }, active, confirmFolder) {
   folder.setAttribute('aria-describedby', status.id);
   const open = button(t('openWorkspace'), () => validate(true), 'primary');
   open.disabled = true;
-  let timer, validation;
+  let timer, validation, browseAbort;
+  const stopBrowse = () => {
+    browseAbort?.abort();
+    browseAbort = null;
+  };
+  modal.addEventListener('close', stopBrowse, { once: true });
   function feedback(message, state = '') {
     status.className = state;
     status.textContent = message;
@@ -47,19 +53,55 @@ function workspacePathInput({ api, close }, active, confirmFolder) {
     feedback('');
     timer = folder.value.trim() && !e.isComposing ? setTimeout(validate, 350) : null;
   };
+  const browse = platform.browseFolder
+    ? button(
+        t('browseFolder'),
+        async () => {
+          stopBrowse();
+          browse.disabled = true;
+          browseAbort = new AbortController();
+          try {
+            const picked = await platform.browseFolder(folder.value.trim(), browseAbort.signal);
+            if (!active() || !picked?.root) return;
+            clearTimeout(timer);
+            timer = null;
+            validation = null;
+            folder.value = picked.root;
+            await validate(true);
+          } catch (e) {
+            if (e?.name === 'AbortError' || !active()) return;
+            feedback(t.message(e.message), 'danger');
+          } finally {
+            browseAbort = null;
+            browse.disabled = false;
+          }
+        },
+        'outline',
+        'folder',
+      )
+    : null;
   const cancel = button(t('cancel'), () => {
     clearTimeout(timer);
     timer = null;
+    stopBrowse();
     close();
   });
   folder.onblur = (e) => {
-    if (e.relatedTarget === cancel) return;
+    if (e.relatedTarget === cancel || (browse && e.relatedTarget === browse)) return;
     if (timer) validate();
   };
   folder.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.isComposing) validate(true);
   };
-  return el('div', 'workspace-input', field(t('workspacePath'), folder), status, flex(open, cancel));
+  let pathControl;
+  if (browse) {
+    const labelEl = el('label', '', t('workspacePath'));
+    labelEl.htmlFor = folder.id;
+    pathControl = el('div', 'path-field', labelEl, el('div', 'path-picker', folder, browse));
+  } else {
+    pathControl = field(t('workspacePath'), folder);
+  }
+  return el('div', 'workspace-input', pathControl, status, flex(open, cancel));
 }
 export async function workspacePicker(ctx, suggested = undefined) {
   const { data: state, platform, confirm: confirmAction, dialog, api, error, close, refresh } = ctx;
