@@ -643,15 +643,19 @@ test('MCP workspace memory, scoped notes and conversation_save tools work end-to
   assert.equal((await call('workspace_note_list', { includeArchived: true })).length, 1);
   const restored = await call('workspace_note_archive', { id: saved.id, archived: false });
   assert.equal(restored.status, 'active');
-  const deleted = await call('workspace_note_delete', { id: saved.id });
-  assert.deepEqual(deleted, { id: saved.id, deleted: true });
+  const pendingDel = await call('workspace_note_delete', { id: saved.id });
+  assert.equal(pendingDel.status, 'pending');
+  assert.equal(pendingDel.kind, 'note_delete');
+  await w.decide(pendingDel.id, true);
+  const approvedDel = await call('review_status', { id: pendingDel.id });
+  assert.deepEqual(approvedDel.result, { id: saved.id, deleted: true });
   const missing = await client.callTool({
     name: 'workspace_note_read',
     arguments: { id: saved.id },
   });
   assert.equal(missing.isError, true);
 
-  // Global notes: save, read, archive, delete
+  // Global notes: save, read, archive, delete (also requires approval in review mode)
   const gNote = await call('global_note_save', {
     title: 'Shared checklist',
     body: 'Check formatting before commit',
@@ -659,7 +663,12 @@ test('MCP workspace memory, scoped notes and conversation_save tools work end-to
   assert.equal((await call('global_note_list')).length, 1);
   assert.equal((await call('global_note_read', { id: gNote.id })).body, 'Check formatting before commit');
   assert.equal((await call('global_note_archive', { id: gNote.id })).status, 'archived');
-  assert.equal((await call('global_note_delete', { id: gNote.id })).deleted, true);
+  const pendingGlobalDel = await call('global_note_delete', { id: gNote.id });
+  assert.equal(pendingGlobalDel.status, 'pending');
+  assert.equal(pendingGlobalDel.kind, 'note_delete');
+  await w.decide(pendingGlobalDel.id, true);
+  const approvedGlobalDel = await call('review_status', { id: pendingGlobalDel.id });
+  assert.equal(approvedGlobalDel.result.deleted, true);
 
   // conversation_save: ordered user / toolCalls / assistant + append + global scope
   const wsConv = await call('conversation_save', {

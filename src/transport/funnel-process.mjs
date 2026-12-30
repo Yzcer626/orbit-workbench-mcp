@@ -10,12 +10,15 @@ if (process.connected) {
     stdio: ['ignore', 'inherit', 'inherit'],
   });
   let forceTimer;
-  const stop = () => {
+  const killChild = () => {
     try {
       child.kill();
     } catch {
       /* Child already exited. */
     }
+  };
+  const stop = () => {
+    killChild();
     if (!forceTimer) {
       forceTimer = setTimeout(() => {
         try {
@@ -29,14 +32,14 @@ if (process.connected) {
     }
   };
   process.once('disconnect', stop);
-  process.once('exit', stop);
+  process.once('exit', killChild);
   child.once('error', () => {
     clearTimeout(forceTimer);
     process.exitCode = 1;
   });
   child.once('close', (code) => {
     clearTimeout(forceTimer);
-    process.off('exit', stop);
+    process.off('exit', killChild);
     process.off('disconnect', stop);
     if (process.connected) process.disconnect();
     process.exitCode = code ?? 1;

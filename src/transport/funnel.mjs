@@ -5,12 +5,11 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { base, configure, profileId } from '../startup/config.mjs';
-import { ensure, load, pause, save, trimmedEnv } from '../common.mjs';
+import { ensure, load, pause, save, systemExe, trimmedEnv } from '../common.mjs';
 import { en } from '../../shared/i18n/en.js';
 
 const options = () => ({ windowsHide: true, env: trimmedEnv() });
-const powershell = () =>
-  path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const powershell = () => systemExe('System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 async function executable() {
   if (process.platform !== 'win32') return 'tailscale';
@@ -81,7 +80,9 @@ async function command(args, { cli, launch, browser, timeout, warn }, origin) {
     await new Promise((resolve, reject) => {
       const fail = () => reject(new Error(failure));
       timer = setTimeout(fail, timeout);
+      const readers = [];
       closed.then((code) => {
+        for (const rl of readers) rl.close();
         if (!origin && code === 0) return resolve();
         if (ready && !stopping) {
           session.error = failure;
@@ -91,7 +92,9 @@ async function command(args, { cli, launch, browser, timeout, warn }, origin) {
         fail();
       });
       for (const input of [child.stdout, child.stderr]) {
-        createInterface({ input }).on('line', (text) => {
+        const rl = createInterface({ input });
+        readers.push(rl);
+        rl.on('line', (text) => {
           const line = text.trim();
           if (/^https:\/\/(login|console)\.tailscale\.com\/\S+$/.test(line)) {
             if (browser) Promise.resolve(browser(line)).catch(() => console.warn(line));

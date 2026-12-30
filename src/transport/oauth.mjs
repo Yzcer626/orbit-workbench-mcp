@@ -32,6 +32,8 @@ const CLIENT_SECRET_LIFETIME = 365 * DAY;
 const REFRESH_IDLE_LIMIT = 90 * DAY;
 const MAX_ACTIVE_ACCESS = 16;
 const MAX_SPENT_REFRESH = 2000;
+const ROTATION_GRACE_MS = 10_000;
+const UNUSED_PUBLIC_CLIENT_TTL = 3600;
 const epoch = () => Math.floor(Date.now() / 1000);
 const valid = (entry) => entry && entry.expiresAt > epoch();
 const safe = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -50,6 +52,8 @@ export class Provider {
     this.refreshed = new WeakSet();
     this.reason = 'empty';
     this.codes = new Map();
+    this.rotationGrace = new Map();
+    this.clientRegisteredAt = new Map();
     this.clientsStore = {
       getClient: (key) => this.clients.get(key),
       registerClient: (client) => {
@@ -61,6 +65,8 @@ export class Provider {
           throw new InvalidClientMetadataError(
             'Only official Google Connected Apps callbacks are accepted',
           );
+        this.prune();
+        if (this.clients.size >= 100) this.evictUnusedClient();
         if (this.clients.size >= 100) throw new InvalidClientMetadataError('Registration limit reached');
         if (
           client.token_endpoint_auth_method &&
@@ -76,6 +82,7 @@ export class Provider {
           client_secret: client_secret && hash(client_secret),
           client_secret_expires_at,
         });
+        this.clientRegisteredAt.set(client_id, epoch());
         this.observe('registered', client_id);
         return client;
       },
@@ -140,20 +147,53 @@ export class Provider {
   }
   dispose() {
     for (const record of this.families) this.w?.endSession(record.sessionId);
-    for (const map of [this.sessions, this.families, this.codes]) map.clear();
+    for (const map of [
+      this.clients,
+      this.sessions,
+      this.families,
+      this.codes,
+      this.rotationGrace,
+      this.clientRegisteredAt,
+    ])
+      map.clear();
     this.evidence.length = 0;
     this.pairing = null;
   }
+  clientReferenced(clientId) {
+    for (const record of this.families) if (record.clientId === clientId) return true;
+    for (const item of this.sessions.values()) if (item.clientId === clientId) return true;
+    for (const item of this.codes.values()) if (item.clientId === clientId) return true;
+    return false;
+  }
+  evictUnusedClient() {
+    for (const [id] of this.clients) {
+      if (this.clientReferenced(id)) continue;
+      this.clients.delete(id);
+      this.clientRegisteredAt.delete(id);
+      return true;
+    }
+    return false;
+  }
+  pruneRotationGrace() {
+    const now = Date.now();
+    for (const [key, entry] of this.rotationGrace) {
+      if (entry.expiresAtMs <= now || !this.families.has(entry.record)) this.rotationGrace.delete(key);
+    }
+  }
+  clearRotationGrace(record) {
+    for (const [key, entry] of this.rotationGrace) {
+      if (entry.record === record) this.rotationGrace.delete(key);
+    }
+  }
   prune() {
+    this.pruneRotationGrace();
     for (const map of [this.sessions, this.codes])
       for (const [key, item] of map) if (!valid(item)) map.delete(key);
-    for (const [id, client] of this.clients)
-      if (client.client_secret_expires_at && client.client_secret_expires_at <= epoch())
-        this.clients.delete(id);
     let dirty = false;
     for (const record of this.families) {
       if (!valid(record)) {
         this.families.delete(record);
+        this.clearRotationGrace(record);
         this.w?.endSession(record.sessionId);
         this.reason = 'expired';
         dirty = true;
@@ -162,6 +202,19 @@ export class Provider {
         if (kept.length !== record.access.length) {
           record.access = kept;
           dirty = true;
+        }
+      }
+    }
+    const nowSec = epoch();
+    for (const [id, client] of this.clients) {
+      if (client.client_secret_expires_at && client.client_secret_expires_at <= nowSec) {
+        this.clients.delete(id);
+        this.clientRegisteredAt.delete(id);
+      } else if (!client.client_secret && !this.clientReferenced(id)) {
+        const registeredAt = this.clientRegisteredAt.get(id);
+        if (registeredAt && registeredAt + UNUSED_PUBLIC_CLIENT_TTL <= nowSec) {
+          this.clients.delete(id);
+          this.clientRegisteredAt.delete(id);
         }
       }
     }
@@ -308,6 +361,7 @@ export class Provider {
   }
   remove(record) {
     this.families.delete(record);
+    this.clearRotationGrace(record);
     this.w?.endSession(record.sessionId);
     this.reason = 'revoked';
     this.persist();
@@ -316,6 +370,19 @@ export class Provider {
     this.check(resource, scopes);
     this.prune();
     const key = hash(link);
+    const grace = this.rotationGrace.get(key);
+    if (
+      grace &&
+      grace.clientId === client.client_id &&
+      this.families.has(grace.record) &&
+      valid(grace.record) &&
+      grace.expiresAtMs > Date.now()
+    ) {
+      return {
+        ...grace.response,
+        expires_in: Math.max(1, grace.accessExpiresAt - epoch()),
+      };
+    }
     for (const record of this.families) {
       if (record.clientId !== client.client_id) continue;
       if (record.spent.includes(key)) {
@@ -323,8 +390,9 @@ export class Provider {
         break;
       }
       if (record.refresh !== key) continue;
-      // Public clients rotate; replay invalidates the whole authorization. DCR
-      // confidential clients authenticate separately and may reuse the refresh token.
+      // Public clients rotate; replay invalidates the whole authorization, except
+      // an in-memory grace window for concurrent refresh races on the just-rotated token.
+      // DCR confidential clients authenticate separately and may reuse the refresh token.
       if (!client.client_secret) {
         if (record.spent.length >= MAX_SPENT_REFRESH) {
           this.remove(record);
@@ -333,6 +401,16 @@ export class Provider {
         record.spent.push(key);
         link = token();
         record.refresh = hash(link);
+        const issued = this.issue(record, link, true);
+        this.clearRotationGrace(record);
+        this.rotationGrace.set(key, {
+          clientId: client.client_id,
+          record,
+          response: issued,
+          accessExpiresAt: epoch() + issued.expires_in,
+          expiresAtMs: Date.now() + ROTATION_GRACE_MS,
+        });
+        return issued;
       } else if (this.reconnect) {
         record.expiresAt = this.grantExpiry(client);
       }
@@ -416,17 +494,14 @@ export function mountAuth(app, provider) {
   // A failed exchange is different from a browser that never completed the callback.
   // Record only a known client tag and fixed categories; no headers, bodies or errors.
   app.post('/token', (req, res, next) => {
+    const basicAuth = /^Basic\s/i.test(req.headers.authorization || '');
     res.once('finish', () => {
       if (res.statusCode < 400) return;
       const client = provider.clients.get(req.body?.client_id);
       provider.observe('token_rejected', client?.client_id, undefined, {
         status: res.statusCode,
         stage: req.client ? 'grant' : 'client',
-        method: /^Basic\s/i.test(req.headers.authorization || '')
-          ? 'basic'
-          : typeof req.body?.client_secret === 'string'
-            ? 'post'
-            : 'other',
+        method: basicAuth ? 'basic' : typeof req.body?.client_secret === 'string' ? 'post' : 'other',
       });
     });
     next();
@@ -441,6 +516,7 @@ export function mountAuth(app, provider) {
         req.body.client_secret = hash(req.body.client_secret);
       const auth = req.headers.authorization;
       if (typeof auth === 'string' && /^Basic\s+/i.test(auth)) {
+        delete req.headers.authorization;
         const decoded = Buffer.from(auth.replace(/^Basic\s+/i, '').trim(), 'base64').toString('utf8');
         const sep = decoded.indexOf(':');
         if (sep > 0 && !req.body?.client_secret) {

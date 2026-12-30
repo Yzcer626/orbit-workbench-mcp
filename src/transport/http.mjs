@@ -30,11 +30,71 @@ function appBase() {
   });
   return app;
 }
+const DIAG_MAX_BYTES = 128 * 1024;
+const DIAG_KEEP_BYTES = 64 * 1024;
+const DIAG_SLOW_MS = 5_000;
+function createRpcDiagnostics(storage) {
+  const file = path.join(storage, 'mcp-diagnostics.log');
+  let seq = 0;
+  let writes = 0;
+  const writeLine = (line) => {
+    try {
+      fs.mkdirSync(storage, { recursive: true, mode: 0o700 });
+      fs.appendFileSync(file, line + '\n', { encoding: 'utf8', mode: 0o600 });
+      if (++writes % 64 === 0) {
+        const size = fs.statSync(file).size;
+        if (size > DIAG_MAX_BYTES) {
+          const buf = fs.readFileSync(file);
+          const slice = buf.subarray(Math.max(0, buf.length - DIAG_KEEP_BYTES));
+          const cut = slice.indexOf(10);
+          fs.writeFileSync(file, cut >= 0 ? slice.subarray(cut + 1) : slice, { mode: 0o600 });
+        }
+      }
+    } catch {
+      /* Diagnostics must never interrupt MCP or OAuth traffic. */
+    }
+  };
+  return (req, res, route) => {
+    const id = `r${++seq}`;
+    const startedAt = Date.now();
+    const meta = { rpc: null, tool: null };
+    req.mcpDiag = meta;
+    writeLine(`${new Date(startedAt).toISOString()} [${id}] start route=${route} method=${req.method}`);
+    let finished = false;
+    const recordEnd = (aborted) => {
+      if (finished) return;
+      finished = true;
+      const ms = Date.now() - startedAt;
+      const status = aborted ? 0 : res.statusCode;
+      const parts = [
+        `${new Date().toISOString()} [${id}] done`,
+        `route=${route}`,
+        `method=${req.method}`,
+        `status=${status}`,
+        `ms=${ms}`,
+      ];
+      if (meta.rpc) parts.push(`rpc=${meta.rpc}`);
+      if (meta.tool) parts.push(`tool=${meta.tool}`);
+      if (aborted) parts.push('aborted=true');
+      const line = parts.join(' ');
+      writeLine(line);
+      if (aborted || ms >= DIAG_SLOW_MS) console.warn('Orbit MCP diag:', line);
+    };
+    res.once('finish', () => recordEnd(false));
+    res.once('close', () => {
+      if (!res.writableEnded) recordEnd(true);
+    });
+  };
+}
 function rpcApp(app, auth) {
   const { issuer, mcpPort, publicOrigin } = auth.cfg;
   const hosts = new Set([new URL(issuer).host, `127.0.0.1:${mcpPort}`, `localhost:${mcpPort}`]);
+  const traceRpc = createRpcDiagnostics(auth.cfg.storage);
+  const trackedAuthPaths = new Set(['/token', '/authorize', '/register', '/revoke']);
   app.use((req, res, next) => {
     req.workbench = auth.w;
+    if (req.path === auth.resource.pathname) traceRpc(req, res, 'mcp');
+    else if (trackedAuthPaths.has(req.path)) traceRpc(req, res, req.path);
     if (!hosts.has(req.headers.host)) return res.sendStatus(403);
     if (
       !publicOrigin &&
@@ -57,6 +117,11 @@ function rpcApp(app, auth) {
     if (w !== auth.w) return res.sendStatus(409);
     const session = req.auth.extra.sessionId;
     ensure(w.sessions.has(session), 'Session expired');
+    if (req.mcpDiag && typeof req.body?.method === 'string') {
+      req.mcpDiag.rpc = req.body.method;
+      if (req.body.method === 'tools/call' && typeof req.body?.params?.name === 'string')
+        req.mcpDiag.tool = req.body.params.name;
+    }
     // HTTP 200 alone includes discovery, JSON-RPC errors and failed tool calls.
     let tool;
     res.once('finish', () => {
@@ -70,12 +135,23 @@ function rpcApp(app, auth) {
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
+    let closed = false;
+    const closeApi = () => {
+      if (closed) return;
+      closed = true;
+      api.close().catch(() => {});
+    };
     res.once('close', () => {
       if (!res.writableEnded && req.body?.params?.name === 'handoff_read') w.history.cancel(session);
-      api.close().catch(() => {});
+      closeApi();
     });
-    await api.connect(transport);
-    await transport.handleRequest(req, res, req.body);
+    try {
+      await api.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      closeApi();
+      throw err;
+    }
   });
   app.all(mcp, check, (_req, res) => res.set('Allow', 'POST').sendStatus(405));
   app.use((err, _req, res, _next) => {
@@ -101,22 +177,11 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
     if (!spaces.panel.summaryKey || !sameSecret(req.get('x-orbit-panel'), spaces.panel.summaryKey))
       return res.sendStatus(401);
     if (!spaces.panel.session || !spaces.panel.selected()) return res.sendStatus(403);
-    const { projectId, root, remote, reviews, permissions, sessions, workspaceNotes } = auth.w.state();
-    const chosen = sessions.find((s) => s.id === spaces.panel.session);
-    if (!chosen) return res.sendStatus(403);
+    const status = auth.w.panelStatus(spaces.panel.session);
+    if (!status) return res.sendStatus(403);
     res.json({
-      projectId,
+      ...status,
       locale: preferredLocale(auth.cfg.storage),
-      project: path.basename(root),
-      remote,
-      permissions,
-      reviews: reviews
-        .slice(0, 18)
-        .map(({ id, kind, at, status, verification }) => ({ id, kind, at, status, verification })),
-      jobs: auth.w.jobs.list(),
-      notes: workspaceNotes.map(({ id, at }) => ({ id, at })),
-      checkpoints: auth.w.ws.list().map(({ id, status, at }) => ({ id, status, at })),
-      selected: chosen.branch ? { id: chosen.branch.slice(0, 8), type: 'Bound conversation' } : null,
     });
   });
   app.post('/console/session', (req, res) => {
@@ -391,6 +456,10 @@ function adminApp(app, key, auth, stdio, spaces, stop, startup, funnel) {
 function listen(app, port) {
   return new Promise((resolve, reject) => {
     const server = app.listen(port, '127.0.0.1', () => resolve(server));
+    // Keep idle keep-alive sockets open longer than reverse proxies (e.g. Tailscale Funnel)
+    // to avoid proxy-to-loopback keep-alive close races stalling or timing out MCP requests.
+    server.keepAliveTimeout = 65_000;
+    server.headersTimeout = 70_000;
     server.once('error', reject);
   });
 }

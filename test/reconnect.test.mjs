@@ -285,9 +285,8 @@ test('public OAuth refresh rotates and a spent token cannot survive a restart or
 test('restart cache fails closed on profile, authority, permission changes or invalid data', async (t) => {
   const { cfg, raw, storage } = await fixture(t, remote);
   for (const delta of [
-    { browser: 'msedge' },
+    { mcpPort: raw.mcpPort + 10 },
     { publicOrigin: 'https://different.example.org' },
-    { ignore: ['more/'] },
     null,
   ]) {
     const svc = await run(t, cfg, true);
@@ -301,6 +300,17 @@ test('restart cache fails closed on profile, authority, permission changes or in
     assert.equal(fs.existsSync(file(cfg)), false);
     await newSvc.close();
   }
+  // Changing ignore, browser or browserOrigins preserves the saved OAuth grant.
+  const svc = await run(t, cfg, true);
+  await pair(cfg, svc.admin);
+  await svc.close();
+  const relaxed = configure(
+    { ...raw, ignore: ['more/'], browser: 'msedge', browserOrigins: ['http://127.0.0.1:4399'] },
+    storage,
+  );
+  const keptSvc = await run(t, relaxed);
+  assert.equal((await keptSvc.admin()).connection.state, 'restored');
+  await keptSvc.close();
 });
 test('legacy service remains ephemeral, explicit opt-in, local expiry, opt-out and reset work across restarts', async (t) => {
   const { cfg } = await fixture(t);
@@ -483,4 +493,61 @@ test('DCR supports client_secret_basic and enforces per-grant access and spent r
     [...svc.auth.families].some((g) => g.clientId === pub.client_id),
     false,
   );
+});
+
+test('concurrent public refresh stays idempotent within grace window and unused public DCR clients do not exhaust cap', async (t) => {
+  const { cfg } = await fixture(t, remote);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const svc = await run(t, cfg, true);
+  const pub = await pair(cfg, svc.admin, false);
+
+  // Concurrent refresh with the same public refresh token returns the rotated pair instead of revoking.
+  const [firstRes, secondRes] = await Promise.all([
+    pub.refresh(pub.refresh_token),
+    pub.refresh(pub.refresh_token),
+  ]);
+  assert.equal(firstRes.status, 200);
+  assert.equal(secondRes.status, 200);
+  const firstTokens = await firstRes.json();
+  const secondTokens = await secondRes.json();
+  assert.equal(secondTokens.refresh_token, firstTokens.refresh_token);
+  assert.equal(secondTokens.access_token, firstTokens.access_token);
+  await call(cfg, firstTokens.access_token);
+
+  // Concurrent MCP tool calls on the same session all complete cleanly.
+  await Promise.all([
+    call(cfg, firstTokens.access_token),
+    call(cfg, firstTokens.access_token),
+    call(cfg, firstTokens.access_token),
+  ]);
+
+  // After the 10-second grace window expires, replaying the spent token still revokes the grant.
+  now += 11_000;
+  assert.equal((await pub.refresh(pub.refresh_token)).status, 400);
+  await unauthorized(cfg, firstTokens.access_token);
+
+  // Unused public DCR registrations are evicted rather than locking out the 100-client cap,
+  // while active authorized clients remain intact.
+  const active = await pair(cfg, svc.admin, true);
+  const redirect_uri = 'https://oauth-redirect.googleusercontent.com/a/orbit-cap';
+  for (let i = 0; i < 105; i++) {
+    svc.auth.clientsStore.registerClient({
+      client_id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      redirect_uris: [redirect_uri],
+      token_endpoint_auth_method: 'none',
+    });
+  }
+  assert.equal(svc.auth.clients.size, 100);
+  assert.ok(svc.auth.clients.has(active.client_id));
+  await call(cfg, active.access_token);
+
+  // Local RPC diagnostics log records start/done timing without leaking tokens or the secret MCP path.
+  const diagLog = fs.readFileSync(path.join(cfg.storage, 'mcp-diagnostics.log'), 'utf8');
+  assert.match(diagLog, /start route=mcp method=POST/);
+  assert.match(diagLog, /done route=mcp method=POST status=200 ms=\d+ rpc=tools\/call tool=project_info/);
+  assert.match(diagLog, /done route=\/token method=POST status=200/);
+  assert.ok(!diagLog.includes(active.access_token));
+  assert.ok(!diagLog.includes(active.refresh_token));
+  assert.ok(!diagLog.includes(readEndpoint(cfg).mcpPath));
 });
