@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { base, home } from '../startup/config.mjs';
-import { hash, removeIfExists, trimmedEnv, uid } from '../common.mjs';
+import { hash, removeIfExists, systemExe, trimmedEnv, uid } from '../common.mjs';
 import { endpointFile } from '../transport/endpoint.mjs';
 
 const source = path.join(base, 'platform', 'windows', 'tray', 'mcp-tray.cs');
@@ -16,7 +16,7 @@ function trayExePath(storage = home) {
 export function buildTray(storage = home) {
   const out = trayExePath(storage);
   if (fs.existsSync(out)) return out;
-  const root = path.join(process.env.SystemRoot, 'Microsoft.NET');
+  const root = systemExe('Microsoft.NET');
   const compiler = ['Framework64', 'Framework']
     .map((name) => path.join(root, name, 'v4.0.30319', 'csc.exe'))
     .find((file) => fs.existsSync(file));

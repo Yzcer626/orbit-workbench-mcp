@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { installed } from '../startup/startup.mjs';
 import { base, home, projectState } from '../startup/config.mjs';
-import { ensure, hash, load, trimmedEnv } from '../common.mjs';
+import { ensure, hash, load, systemExe, trimmedEnv } from '../common.mjs';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const unknown = { issue: 'panelUnknownWorkspace' };
@@ -146,7 +146,7 @@ export async function detectAntigravityWorkspace(storage = home) {
   if (!installed()) return null;
   try {
     const { stdout } = await promisify(execFile)(
-      path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      systemExe('System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       [
         '-NoProfile',
         '-NonInteractive',

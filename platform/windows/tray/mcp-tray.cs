@@ -94,9 +94,6 @@ sealed class OrbitTray : ApplicationContext
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         if (!force && hasRendered && writeTicks == lastWriteTicks && fileLength == lastFileLength) return;
-        lastWriteTicks = writeTicks;
-        lastFileLength = fileLength;
-        hasRendered = true;
         Endpoint data = null;
         if (writeTicks >= 0) {
             try {
@@ -109,6 +106,11 @@ sealed class OrbitTray : ApplicationContext
             catch (UnauthorizedAccessException) { }
             catch (ArgumentException) { }
             catch (InvalidOperationException) { }
+        }
+        if (writeTicks < 0 || data != null) {
+            lastWriteTicks = writeTicks;
+            lastFileLength = fileLength;
+            hasRendered = true;
         }
         var url = data == null || data.offline ? "" : (data.endpoint ?? "");
         copy.Enabled = copyItem.Enabled = !String.IsNullOrEmpty(url);

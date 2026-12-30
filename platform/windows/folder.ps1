@@ -134,8 +134,9 @@ $folder.Add_TextChanged({
 })
 $timer.Add_Tick({ $null = Test-Folder })
 $cancel = $window.FindName('Cancel')
+$browse = $window.FindName('Browse')
 $folder.Add_LostKeyboardFocus({
-    if ($_.NewFocus -ne $cancel) { $null = Test-Folder }
+    if ($_.NewFocus -ne $cancel -and $_.NewFocus -ne $browse) { $null = Test-Folder }
 })
 $folder.Add_KeyDown({
     if ($_.Key -eq 'Return') {

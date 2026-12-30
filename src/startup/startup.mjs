@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { base, profileId } from './config.mjs';
-import { ensure, load, loadSafe, removeIfExists, save, token, trimmedEnv } from '../common.mjs';
+import { ensure, load, loadSafe, removeIfExists, save, systemExe, token, trimmedEnv } from '../common.mjs';
 
 const browserProfile = z
   .string()
@@ -128,8 +128,19 @@ function profileOrder(id) {
   if (match) return [1, Number(match[1]), id];
   return [2, 0, id];
 }
+const chromeProfileCache = new Map();
 export function listChromeProfiles(localStatePath = chromeLocalStatePath()) {
-  if (!localStatePath || !fs.existsSync(localStatePath)) return [];
+  if (!localStatePath) return [];
+  let key;
+  try {
+    const stat = fs.statSync(localStatePath);
+    key = `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    chromeProfileCache.delete(localStatePath);
+    return [];
+  }
+  const hit = chromeProfileCache.get(localStatePath);
+  if (hit && hit.key === key) return hit.profiles;
   let cache;
   try {
     cache = JSON.parse(fs.readFileSync(localStatePath, 'utf8').replace(/^\uFEFF/, ''))?.profile?.info_cache;
@@ -153,6 +164,8 @@ export function listChromeProfiles(localStatePath = chromeLocalStatePath()) {
     const [bg, bn, bi] = profileOrder(b.id);
     return ag - bg || an - bn || ai.localeCompare(bi);
   });
+  if (chromeProfileCache.size > 8) chromeProfileCache.clear();
+  chromeProfileCache.set(localStatePath, { key, profiles });
   return profiles;
 }
 export function findChrome(platform = process.platform, env = process.env, exists = fs.existsSync) {
@@ -189,7 +202,7 @@ export function browserLaunchCommand(
   }
   if (platform === 'win32') {
     return {
-      executable: path.join(env.SystemRoot, 'System32', 'rundll32.exe'),
+      executable: path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe'),
       args: ['url.dll,FileProtocolHandler', url],
       detached: false,
     };
@@ -266,7 +279,7 @@ async function openApp(options, signal) {
   if (options.reuseTab) args.push('-ReuseTab');
   if (options.projectName) args.push('-ProjectName', options.projectName);
   const { stdout } = await promisify(execFile)(
-    path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    systemExe('System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     args,
     { cwd: base, windowsHide: true, signal, timeout: 70000, env: trimmedEnv(), maxBuffer: 4096 },
   );

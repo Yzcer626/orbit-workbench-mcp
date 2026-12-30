@@ -69,7 +69,11 @@ export class PanelAccess {
     save(this.consent, { enabled });
   }
   selected() {
-    return load(this.selector, {}).projectId === this.w.cfg.projectId;
+    try {
+      return load(this.selector, {}).projectId === this.w.cfg.projectId;
+    } catch {
+      return false;
+    }
   }
   setSummary(session) {
     const previous = this.summaryKey;
@@ -145,12 +149,14 @@ export class PanelAccess {
       this.choices.delete(view);
       this.clearPicker();
       const controller = new AbortController();
+      const result = this.pickFolder(req.orbitLocale, controller.signal);
+      result.catch(() => {});
       this.picker = {
         view,
         controller,
         id: token(),
         expires: Date.now() + 300000,
-        result: this.pickFolder(req.orbitLocale, controller.signal),
+        result,
       };
     }
     const picker = this.picker;

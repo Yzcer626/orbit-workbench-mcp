@@ -1,4 +1,5 @@
 // Keep this entry dependency-free: a fresh checkout has no node_modules yet.
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -30,10 +31,11 @@ async function prepareDependencies() {
   try {
     if (ready()) return;
     console.log('Orbit · 正在安装工作台依赖 / Installing Orbit dependencies…');
-    const npm =
-      process.env.npm_execpath ||
-      (process.platform === 'win32' &&
-        path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'));
+    const winNpm =
+      process.platform === 'win32'
+        ? path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js')
+        : '';
+    const npm = process.env.npm_execpath || (winNpm && fs.existsSync(winNpm) ? winNpm : '');
     const args = ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'];
     const result = spawnSync(npm ? process.execPath : 'npm', npm ? [npm, ...args] : args, {
       cwd: base,

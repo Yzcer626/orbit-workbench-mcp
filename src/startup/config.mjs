@@ -12,8 +12,11 @@ export const home = path.resolve(
 );
 export const defaultConfig = path.join(home, 'config.json');
 export const demoConfig = path.join(home, 'demo.json');
-// Bind saved authorizations and warm starts to this exact, validated profile.
-export const profileId = (cfg) => hash(JSON.stringify(cfg));
+// Bind saved authorizations and warm starts to core security/connection profile fields.
+export const profileId = (cfg) => {
+  const { ignore: _ignore, browser: _browser, browserOrigins: _browserOrigins, ...core } = cfg;
+  return hash(JSON.stringify(core));
+};
 export const projectState = (storage, root) => path.join(storage, 'data', hash(root).slice(0, 24));
 const port = z.number().int().min(1024).max(65535);
 const schema = z.strictObject({

@@ -88,7 +88,7 @@ function Find-ShallowGroups($root, [int]$maxDepth = 3) {
 function Wait-For($query, $seconds = 2) {
     $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
     do {
-        try { $result = & $query } catch [Windows.Automation.ElementNotAvailableException] { $result = $null }
+        try { $result = & $query } catch [Windows.Automation.ElementNotAvailableException], [UriFormatException] { $result = $null }
         if ($result) { return $result }
         Start-Sleep -Milliseconds 55
     } while ([DateTime]::UtcNow -lt $deadline)

@@ -89,6 +89,7 @@ function selected({ projectId, native } = load(selector, {})) {
 }
 function services() {
   const live = [];
+  if (!fs.existsSync(home)) return live;
   for (const file of fs.readdirSync(home)) {
     const port = /^panel-(\d{4,5})\.json$/.exec(file)?.[1];
     if (!port) continue;
@@ -127,7 +128,14 @@ async function request(target, route, headers = {}, body) {
     redirect: 'error',
   });
   if ([401, 403].includes(response.status)) throw Error('Disconnected');
-  const value = await response.json();
+  const raw = await response.text();
+  let value;
+  try {
+    value = raw ? JSON.parse(raw) : {};
+  } catch {
+    if (!response.ok) return { error: raw.trim() || response.statusText || `HTTP ${response.status}` };
+    throw new Error('Invalid response from Orbit service');
+  }
   if (target.service) {
     const current = currentBridge(target);
     if (

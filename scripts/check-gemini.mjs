@@ -64,9 +64,10 @@ try {
     path.dirname(cfg.root) !== cfg.storage ||
     !/^(gemini-)?playground-[\w-]+$/.test(path.basename(cfg.root))
   )
-    throw new Error();
+    throw new Error('Playground must be inside ORBIT_HOME and running in Approval (review) mode.');
   const running = await runningProfile(cfg, path.join(home, `console-${cfg.adminPort}.txt`));
-  if (!running || running.state.root !== cfg.root) throw new Error();
+  if (!running || running.state.root !== cfg.root)
+    throw new Error('No matching running Orbit playground found for this config.');
   const { connection, evidence } = running.state;
   const { reconnect, authorized, restored, state } = connection;
   const { mcpPath, oauthEnabled } = readEndpoint(cfg);
@@ -91,9 +92,10 @@ try {
   );
   if (!Object.values(checks).every(Boolean)) process.exitCode = 1;
   else if (!cfg.publicOrigin || !reconnect || !Array.isArray(evidence)) process.exitCode = 2;
-} catch {
+} catch (err) {
+  const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
   console.error(
-    'Expected a running isolated Orbit playground in Approval mode. Check --config and ORBIT_HOME.',
+    `Expected a running isolated Orbit playground in Approval mode. Check --config and ORBIT_HOME.${detail}`,
   );
   process.exitCode = 1;
 }

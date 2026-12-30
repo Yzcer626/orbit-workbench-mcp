@@ -114,6 +114,13 @@ async function main() {
   ) {
     console.log('npm run browser      [-- [project | --config <file>] [--headless] [--funnel]]');
     console.log('npm run antigravity  [-- [project | --config <file>] [--headless] [--funnel]]');
+    console.log('npm run console      [-- [project | --config <file>]]');
+    console.log('npm run stop         [-- [project | --config <file>]]');
+    console.log('npm run doctor       [-- [project | --config <file>]]');
+    console.log('npm run setup        [-- [project]]');
+    console.log('node src/cli.mjs init <project> [--config <file>]');
+    console.log('node src/cli.mjs stdio [--config <file>]');
+    console.log('node src/cli.mjs hook <event> [--config <file>]');
     if (!values.help && command !== 'help') process.exitCode = 1;
     return;
   }
@@ -149,6 +156,18 @@ async function main() {
   const link = path.join(home, `console-${cfg.adminPort}.txt`);
   if (command === 'console') {
     ensure(fs.existsSync(link), 'No running workbench. Start it first.');
+    if (target || values.config) {
+      const running = await runningProfile(cfg, link);
+      ensure(running, 'No running workbench. Start it first.');
+      ensure(
+        running.state.startup
+          ? running.state.startup.identity === profileId(cfg)
+          : running.state.root === cfg.root,
+        'Workspace mismatch',
+      );
+      console.log(running.url.href);
+      return;
+    }
     console.log(fs.readFileSync(link, 'utf8'));
     return;
   }

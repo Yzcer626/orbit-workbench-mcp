@@ -445,7 +445,7 @@ test('one-click CLI pins the right profile, reuses a running service, restores i
     assert.match(again.stdout, /已复用运行中的 Orbit/);
     assert.ok(!again.stdout.includes(grant.value));
     assert.equal((await api(key, 'state')).status, 200);
-    save(file, { ...raw, ignore: ['other/'] });
+    save(file, { ...raw, publicOrigin: 'https://different.example.org' });
     await assert.rejects(
       node('browser', '--headless'),
       (e) => e.code === 1 && e.stderr.includes('正在运行的项目或配置不同'),

@@ -15,23 +15,29 @@ import { translator } from '../../shared/i18n/index.js';
 
 export const profile = (root) => path.join(home, 'profiles', hash(root).slice(0, 24) + '.json');
 export const geminiConfig = path.join(home, 'gemini-demo.json');
+async function nextAdminPort() {
+  let adminPort = 4317;
+  while (!(await portAvailable(adminPort)) || !(await portAvailable(adminPort + 1))) {
+    adminPort += 4; // Leave the demo preview (4320) alone.
+    ensure(adminPort < 4500, 'No available loopback ports');
+  }
+  return adminPort;
+}
+function createPlaygroundRoot() {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const root = fs.mkdtempSync(path.join(home, 'gemini-playground-'));
+  fs.cpSync(path.join(base, 'demo'), root, { recursive: true });
+  return root;
+}
 export async function prepareProfile(root) {
   const file = root ? profile(root) : geminiConfig;
   const lock = await lockWorkspace(file, 5000);
   try {
     if (fs.existsSync(file)) return file;
     // Select ports once, never move an existing profile or its OAuth endpoint.
-    let adminPort = 4317;
-    while (!(await portAvailable(adminPort)) || !(await portAvailable(adminPort + 1))) {
-      adminPort += 4; // Leave the demo preview (4320) alone.
-      ensure(adminPort < 4500, 'No available loopback ports');
-    }
+    const adminPort = await nextAdminPort();
     const demo = !root;
-    if (demo) {
-      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-      root = fs.mkdtempSync(path.join(home, 'gemini-playground-'));
-      fs.cpSync(path.join(base, 'demo'), root, { recursive: true });
-    }
+    if (demo) root = createPlaygroundRoot();
     return init(root, file, { demo, adminPort, mcpPort: adminPort + 1 });
   } finally {
     lock.close();
@@ -123,10 +129,22 @@ export async function setup(target) {
   try {
     const rawPath = target || (await ask(t('cli.projectPath')));
     const root = rawPath ? fs.realpathSync.native(path.resolve(rawPath.replace(/^"|"$/g, ''))) : null;
-    const file = await prepareProfile(root);
-    const raw = load(file);
-    ensure(!root || root === raw.root, 'Project mismatch');
-    console.log(`Orbit · ${raw.root}\n${file}`);
+    const file = root ? profile(root) : geminiConfig;
+    const existing = fs.existsSync(file);
+    const adminPort = existing ? 4317 : await nextAdminPort();
+    const raw = existing
+      ? load(file)
+      : {
+          root: root || '',
+          adminPort,
+          mcpPort: adminPort + 1,
+          publicOrigin: '',
+          ignore: [],
+          browser: 'auto',
+          browserOrigins: root ? [] : ['http://127.0.0.1:4320'],
+        };
+    ensure(!existing || !root || root === raw.root, 'Project mismatch');
+    console.log(`Orbit · ${raw.root || t('cli.playground')}\n${file}`);
     delete raw.sandbox;
     delete raw.commands;
     delete raw.workflows;
@@ -148,10 +166,11 @@ export async function setup(target) {
     }
     raw.adminPort = Number(await ask(t('consolePort'), String(raw.adminPort)));
     raw.mcpPort = Number(await ask(t('mcpPort'), String(raw.mcpPort)));
-    const cfg = configure(raw, home, file);
-    if ((await ask(t('cli.save'), 'no')) === 'YES') {
+    if (/^yes$/i.test(await ask(t('cli.save'), 'no'))) {
+      if (!raw.root) raw.root = createPlaygroundRoot();
+      const cfg = configure(raw, home, file);
       save(file, raw);
-      if ((await ask(t('cli.pin'), 'no')) === 'YES') pinProfile(cfg, true);
+      if (/^yes$/i.test(await ask(t('cli.pin'), 'no'))) pinProfile(cfg, true);
       console.log(t('cli.saved'));
       for (const mode of ['browser', 'antigravity']) console.log(`  npm run ${mode} -- --config "${file}"`);
     }
