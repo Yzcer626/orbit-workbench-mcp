@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { base, projectLocation } from '../startup/config.mjs';
+import { base, configure, projectLocation } from '../startup/config.mjs';
 import { Workbench } from '../workbench.mjs';
-import { ensure, inside, load, lockWorkspace, save, trimmedEnv } from '../common.mjs';
+import { ensure, inside, load, loadSafe, lockWorkspace, save, systemExe, trimmedEnv } from '../common.mjs';
 import { translator } from '../../shared/i18n/index.js';
 
 // Run the picker on the local desktop, not in the sandboxed App. No
@@ -32,7 +32,7 @@ export async function pickFolder(locale, signal, { direct = false, initial = '' 
   if (candidate && !/^[\\/]{2}/.test(candidate)) env.ORBIT_PICK_INITIAL = candidate;
   try {
     const { stdout } = await promisify(execFile)(
-      path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      systemExe('System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       [
         '-NoLogo',
         '-NoProfile',
@@ -96,7 +96,7 @@ export class Workspaces {
   }
   loadHistory() {
     const candidates = [];
-    const saved = load(this.file, []);
+    const saved = loadSafe(this.file, []);
     if (Array.isArray(saved)) {
       for (const entry of saved) {
         if (typeof entry === 'string') candidates.push(entry);
@@ -196,7 +196,25 @@ export class Workspaces {
     try {
       const location = lock ? check() : checked;
       fs.mkdirSync(location.state, { recursive: true, mode: 0o700 });
-      next = new Workbench(original ? auth.cfg : { ...auth.cfg, ...location, browserOrigins: [] });
+      let nextCfg = auth.cfg;
+      if (!original) {
+        let ignore = [];
+        let browserOrigins = [];
+        const profileFile = path.join(auth.cfg.storage, 'profiles', `${location.projectId}.json`);
+        if (fs.existsSync(profileFile)) {
+          try {
+            const parsed = configure(load(profileFile), auth.cfg.storage, profileFile);
+            if (parsed.root === location.root) {
+              ignore = parsed.ignore;
+              browserOrigins = parsed.browserOrigins;
+            }
+          } catch {
+            /* Fall back to empty defaults when saved profile is unreadable. */
+          }
+        }
+        nextCfg = { ...auth.cfg, ...location, ignore, browserOrigins };
+      }
+      next = new Workbench(nextCfg);
       next.permissions.evaluate({ expectedMode });
       this.panel = panel.changeWorkspace(next);
     } catch (error) {

@@ -35,8 +35,8 @@ export async function inspectCode(ws, params) {
       timer = setTimeout(() => reject(new Error('Language worker timed out')), 15000);
       worker.once('message', (m) => (m.error ? reject(new Error(m.error)) : resolve(m.result)));
       worker.once('error', reject);
-      worker.once('exit', (code) => {
-        if (code !== 0) reject(new Error('Language worker stopped'));
+      worker.once('exit', () => {
+        reject(new Error('Language worker stopped'));
       });
     });
     return { files: files.size, partial, result };

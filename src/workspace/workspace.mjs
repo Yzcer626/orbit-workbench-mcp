@@ -50,7 +50,10 @@ export class Workspace {
   policy(dir) {
     const name = path.join(dir, '.gitignore');
     const info = fileInfo(name);
-    if (!info) return null;
+    if (!info) {
+      this.rules.delete(dir);
+      return null;
+    }
     ensure(info.isFile() && info.nlink === 1 && info.size <= 256 * 1024, 'Unsafe .gitignore');
     const key = `${info.ino}:${info.mtimeMs}:${info.size}`;
     if (this.rules.get(dir)?.key !== key)

@@ -7,7 +7,7 @@ import { translator } from '../../shared/i18n/index.js';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
-import { clip, ensure, errorText, now, trimmedEnv, uid } from '../common.mjs';
+import { clip, ensure, errorText, now, systemExe, trimmedEnv, uid } from '../common.mjs';
 
 const windows = process.platform === 'win32';
 const run = promisify(execFile);
@@ -31,7 +31,7 @@ export function commandName(command) {
 function shellInvocation(command) {
   return windows
     ? {
-        executable: path.join(process.env.SystemRoot, 'System32', 'cmd.exe'),
+        executable: systemExe('System32', 'cmd.exe'),
         args: ['/d', '/s', '/c', `"${command}"`],
       }
     : { executable: '/bin/sh', args: ['-c', command] };
@@ -64,41 +64,51 @@ export class Jobs {
     this.cfg = cfg;
     this.sandbox = sandbox;
     this.jobs = new Map();
+    this.starting = 0;
   }
   async start({ command, timeoutSec }, { session, branch, decision, parent, cwd, grantId }) {
-    ensure(this.list().filter((j) => j.status === 'running').length < 4, 'At most four jobs can run');
-    const sandboxed = isolatedMode(decision.mode);
-    const network = decision.mode === 'workspace';
+    ensure(
+      this.list().filter((j) => j.status === 'running').length + this.starting < 4,
+      'At most four jobs can run',
+    );
+    this.starting++;
+    let job;
     let invocation;
-    if (sandboxed) {
-      const ok = this.sandbox.probeAsync
-        ? await this.sandbox.probeAsync({ network })
-        : this.sandbox.probe({ network });
-      ensure(ok, 'Terminal sandbox is unavailable');
-      const spec = { executable: '/bin/sh', args: ['-c', command] };
-      invocation = this.sandbox.wrapAsync
-        ? await this.sandbox.wrapAsync(spec, { network })
-        : this.sandbox.wrap(spec, { network });
-    } else invocation = shellInvocation(command);
-    // Do not run an already prepared invocation under a different policy.
-    this.gate.authorize(session, decision.mode, grantId);
-    const job = {
-      id: uid(),
-      name: commandName(command),
-      command,
-      session,
-      branch,
-      parent,
-      ...(grantId ? { grantId } : {}),
-      cwd: cwd || this.cfg.root,
-      decision: { ...decision, sandboxed },
-      at: now(),
-      status: 'running',
-      log: '',
-      logLength: 0,
-      markers: [],
-    };
-    this.jobs.set(job.id, job);
+    try {
+      const sandboxed = isolatedMode(decision.mode);
+      const network = decision.mode === 'workspace';
+      if (sandboxed) {
+        const ok = this.sandbox.probeAsync
+          ? await this.sandbox.probeAsync({ network })
+          : this.sandbox.probe({ network });
+        ensure(ok, 'Terminal sandbox is unavailable');
+        const spec = { executable: '/bin/sh', args: ['-c', command] };
+        invocation = this.sandbox.wrapAsync
+          ? await this.sandbox.wrapAsync(spec, { network })
+          : this.sandbox.wrap(spec, { network });
+      } else invocation = shellInvocation(command);
+      // Do not run an already prepared invocation under a different policy.
+      this.gate.authorize(session, decision.mode, grantId);
+      job = {
+        id: uid(),
+        name: commandName(command),
+        command,
+        session,
+        branch,
+        parent,
+        ...(grantId ? { grantId } : {}),
+        cwd: cwd || this.cfg.root,
+        decision: { ...decision, sandboxed },
+        at: now(),
+        status: 'running',
+        log: '',
+        logLength: 0,
+        markers: [],
+      };
+      this.jobs.set(job.id, job);
+    } finally {
+      this.starting--;
+    }
     if (this.jobs.size > 40) {
       const old = [...this.jobs.values()].find((j) => j.status !== 'running');
       if (old) this.jobs.delete(old.id);
@@ -118,7 +128,7 @@ export class Jobs {
       const child = spawn(executable, args, {
         windowsVerbatimArguments: windows && !job.decision.sandboxed,
         cwd: job.cwd || this.cfg.root,
-        env: trimmedEnv({ network: job.decision.mode === 'workspace' }),
+        env: trimmedEnv({ network: job.decision.mode !== 'sandbox' }),
         shell: false,
         windowsHide: true,
         detached: !windows,
@@ -159,7 +169,7 @@ export class Jobs {
   list(local = false) {
     return [...this.jobs.values()]
       .reverse()
-      .map(({ id, name, command, at, ended, status, code, session, decision, grantId }) => ({
+      .map(({ id, name, command, cwd, at, ended, status, code, session, decision, grantId }) => ({
         id,
         name,
         at,
@@ -169,7 +179,7 @@ export class Jobs {
         session,
         decision,
         ...(grantId ? { grantId } : {}),
-        ...(local && { command, shell: decision.sandboxed ? '/bin/sh' : commandShell }),
+        ...(local && { command, cwd, shell: decision.sandboxed ? '/bin/sh' : commandShell }),
       }));
   }
   async wait(job, waitSeconds) {
@@ -198,7 +208,7 @@ export class Jobs {
     if (child?.pid && child.exitCode === null && !child.signalCode) {
       job.cancelled = reason;
       if (windows) {
-        const exe = path.join(process.env.SystemRoot, 'System32', 'taskkill.exe');
+        const exe = systemExe('System32', 'taskkill.exe');
         try {
           await run(exe, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 8000 });
         } catch {
@@ -235,7 +245,7 @@ export async function git(ws, args, allowFailure = false) {
     expectedMode: ws.expectedMode,
     external: ['push', 'worktree'].includes(args[0]),
   });
-  const network = mode === 'workspace';
+  const network = mode !== 'sandbox';
   const env = {
     ...trimmedEnv({ network }),
     GIT_LITERAL_PATHSPECS: '1',

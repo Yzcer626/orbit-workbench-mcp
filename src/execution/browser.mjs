@@ -62,6 +62,10 @@ export async function browserTest(cfg, { url, steps = [], mobile = false }, sign
     });
     await context.route('**/*', async (route) => {
       const req = route.request();
+      if (req.url().startsWith('data:') || req.url().startsWith('blob:')) {
+        await route.continue();
+        return;
+      }
       try {
         previewUrl(cfg, req.url());
         // Never follow an unchecked HTTP redirect in an otherwise allowed request.

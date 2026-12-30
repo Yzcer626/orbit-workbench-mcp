@@ -78,6 +78,7 @@ export async function createWorktree(w, plan, params, expectedMode) {
   w.permissions.evaluate({ external: true, expectedMode });
   await git(w.ws, ['worktree', 'add', '-b', plan.gitBranch, '--', plan.target, plan.base.head]);
   let createdProfile;
+  let createdState;
   try {
     const cfg = configure(plan.config, w.cfg.storage);
     ensure(cfg.root === plan.target, 'Worktree path changed');
@@ -86,6 +87,7 @@ export async function createWorktree(w, plan, params, expectedMode) {
     ensure(!fs.existsSync(filename), 'Existing profile: review the new worktree manually');
     save(filename, plan.config);
     createdProfile = filename;
+    createdState = cfg.state;
     new Conversations(cfg).retain(plan.snapshot);
     w.memory?.copyTo(cfg.state);
     return {
@@ -100,6 +102,13 @@ export async function createWorktree(w, plan, params, expectedMode) {
     if (createdProfile) {
       try {
         removeIfExists(createdProfile);
+      } catch {
+        /* Best-effort rollback */
+      }
+    }
+    if (createdState) {
+      try {
+        fs.rmSync(createdState, { recursive: true, force: true });
       } catch {
         /* Best-effort rollback */
       }

@@ -50,7 +50,8 @@ share_net = network_mode == 'net'
 if platform == 'win32':
     require('microsoft-standard-wsl2' in os.uname().release.lower())
     actual = subprocess.check_output(['/usr/bin/wslpath', '-w', '.'], text=True).strip()
-    require(actual.lower() == root.lower())
+    norm_wsl = lambda p: p.lower().replace('\\\\wsl$\\', '\\\\wsl.localhost\\', 1) if p.lower().startswith('\\\\wsl$\\') else p.lower()
+    require(norm_wsl(actual) == norm_wsl(root))
 else:
     require(os.getcwd() == root)
 root = os.getcwd()
