@@ -33,14 +33,17 @@ test('default scope is read-only and blocks write/exec independently of review m
   );
   assert.equal(mainRead.status, 'pending');
 
-  // With grantId + read scope, read executes directly even in review mode.
+  // With grantId + read scope, review mode still requires approval before executing.
   const extRead = await w.read(
     'read_file',
     { path: 'hello.txt', grantId: grant.id },
     'console',
     (_p, _m, ws) => ws.read('hello.txt'),
   );
-  assert.equal(extRead.text, 'hello from external\n');
+  assert.equal(extRead.status, 'pending');
+  await w.decide(extRead.id, true);
+  const approvedRead = await w.review(extRead.id, 'console');
+  assert.equal(approvedRead.result.text, 'hello from external\n');
 
   // Write is rejected on read-only grant.
   assert.throws(
@@ -63,7 +66,7 @@ test('default scope is read-only and blocks write/exec independently of review m
   );
 });
 
-test('explicit write and exec scopes bypass global review mode', async (t) => {
+test('explicit write and exec scopes follow global review mode and execute after approval', async (t) => {
   const { w, folder } = await fixture(t);
   const ext = makeExternalDir(folder, 'ext-rw');
   const grant = w.directoryGrants.create({
@@ -80,7 +83,9 @@ test('explicit write and exec scopes bypass global review mode', async (t) => {
     },
     'console',
   );
-  assert.equal(edit.status, 'done');
+  assert.equal(edit.status, 'pending');
+  const approvedEdit = await w.decide(edit.id, true);
+  assert.equal(approvedEdit.status, 'done');
   assert.equal(fs.readFileSync(path.join(ext, 'created.txt'), 'utf8'), 'written via grant\n');
 
   const run = await w.run(
@@ -90,8 +95,11 @@ test('explicit write and exec scopes bypass global review mode', async (t) => {
     },
     'console',
   );
-  assert.equal(run.status, 'done');
-  const logs = await w.jobs.logs(run.result.jobId, 10);
+  assert.equal(run.status, 'pending');
+  await w.decide(run.id, true);
+  const approvedRun = await w.review(run.id, 'console');
+  assert.equal(approvedRun.status, 'done');
+  const logs = await w.jobs.logs(approvedRun.result.jobId, 10);
   assert.equal(logs.status, 'passed');
   assert.equal(fs.realpathSync.native(logs.log.trim().split(/\r?\n/).at(-1)), fs.realpathSync.native(ext));
 });
@@ -109,6 +117,7 @@ test('TTL expiration invalidates grant and prune cleans it up', async (t) => {
 
 test('active revocation immediately invalidates grant and stops linked running job', async (t) => {
   const { w, folder } = await fixture(t);
+  w.permissions.update({ mode: 'turbo' });
   const ext = makeExternalDir(folder, 'ext-revoke');
   const grant = w.directoryGrants.create({ root: ext, scopes: ['read', 'exec'] });
 
@@ -180,6 +189,7 @@ test('sandbox/workspace mode allows external read/write but blocks external exec
 
 test('closing/switching workspace revokes all grants and stops linked jobs', async (t) => {
   const { w, folder } = await fixture(t);
+  w.permissions.update({ mode: 'turbo' });
   const ext = makeExternalDir(folder, 'ext-switch');
   const grant = w.directoryGrants.create({ root: ext, scopes: ['read', 'exec'] });
   const started = await w.run(
@@ -227,4 +237,41 @@ test('HTTP admin routes enforce x-orbit-admin and MCP exposes only read-only gra
   assert.equal(revokeRes.status, 200);
   const afterRes = await fetch(`${cfg.admin}/api/directory-grants`, { headers });
   assert.equal((await afterRes.json()).grants.length, 0);
+});
+
+test('directory grants deduplicate same root, enforce active cap of 10, and support verifyCommand', async (t) => {
+  const { w, folder } = await fixture(t);
+  w.permissions.update({ mode: 'turbo' });
+
+  const ext = makeExternalDir(folder, 'ext-dedup');
+  const first = w.directoryGrants.create({ root: ext, scopes: ['read'] });
+  assert.throws(
+    () => w.directoryGrants.create({ root: ext, scopes: ['read', 'write'] }),
+    /already has an active grant/,
+  );
+  w.directoryGrants.revoke(first.id);
+  const second = w.directoryGrants.create({ root: ext, scopes: ['read', 'write', 'exec'] });
+  assert.notEqual(first.id, second.id);
+  assert.equal(w.directoryGrants.list().length, 1);
+
+  const edited = await w.propose(
+    {
+      title: 'external edit with verify',
+      grantId: second.id,
+      operations: [{ kind: 'create', path: 'verified.txt', text: 'ok\n' }],
+      verifyCommand: 'node -e "process.exit(0)"',
+    },
+    'console',
+  );
+  assert.equal(edited.status, 'done');
+  const verified = await w.withVerification(edited, 5);
+  assert.equal(verified.result.verificationResult.status, 'passed');
+
+  for (let i = 0; i < 9; i++) {
+    const dir = makeExternalDir(folder, `ext-cap-${i}`);
+    w.directoryGrants.create({ root: dir, scopes: ['read'] });
+  }
+  assert.equal(w.directoryGrants.list().length, 10);
+  const eleventh = makeExternalDir(folder, 'ext-cap-10');
+  assert.throws(() => w.directoryGrants.create({ root: eleventh, scopes: ['read'] }), /At most 10/);
 });

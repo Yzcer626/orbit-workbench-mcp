@@ -244,7 +244,7 @@ function hashPrefix(fd, endOffset, hasher) {
 }
 function scanCompleteLines(fd, startOffset, checkSize, onLine, hasher) {
   const chunk = Buffer.allocUnsafe(CHUNK_BYTES);
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const decoder = new TextDecoder('utf-8', { fatal: false });
   let position = startOffset;
   let offset = startOffset;
   let pending = [];

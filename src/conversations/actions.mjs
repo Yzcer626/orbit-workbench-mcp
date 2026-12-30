@@ -15,8 +15,12 @@ export async function conversationAction(workbench, action, p) {
       return h.clear();
     case 'remove': {
       const removed = h.remove(p.id, p.scope);
+      const remaining = new Set([
+        ...h.list(undefined, 'workspace').items.map((i) => i.id),
+        ...h.list(undefined, 'global').items.map((i) => i.id),
+      ]);
       for (const session of workbench.sessions.values())
-        if (session.branch && !removed.items.some((i) => i.id === session.branch)) {
+        if (session.branch && !remaining.has(session.branch)) {
           session.branch = null;
           for (const r of workbench.reviews.values())
             if (r.session === session.id && r.status === 'pending') workbench.reject(r, 'cancelled');
@@ -74,12 +78,11 @@ export async function conversationAction(workbench, action, p) {
             ...current,
             files,
             evidence,
-            notes: (p.notes || []).map((id) => redact(workbench.note(id).body)),
           }),
           null,
           2,
         );
-        ensure(context.length <= 24000, 'Project context too large. Select fewer notes.');
+        ensure(context.length <= 24000, 'Project context too large.');
       }
       return h.preview(p, context);
     }

@@ -294,3 +294,34 @@ test('walk propagates validated dirs and nested .gitignore while skipping links,
   );
   assert.deepEqual([...ws.walk('.')], ['.gitignore', 'src/.gitignore', 'src/a.ts', 'src/nested/b.ts']);
 });
+
+test('redactSecrets masks key=value credentials and URL #key fragments; conversations externalize diffs and split global files', async (t) => {
+  const { w, cfg } = await fixture(t);
+  const note = w.saveNote('workspace', {
+    title: 'Config note',
+    body: 'api_key=supersecret12345\npassword: mypassvalue99\nhttps://example.com/#token=abcdef123456',
+  });
+  const readNote = w.readNote('workspace', note.id);
+  assert.ok(!readNote.body.includes('supersecret12345'));
+  assert.ok(!readNote.body.includes('mypassvalue99'));
+  assert.ok(!readNote.body.includes('abcdef123456'));
+
+  // Externalized evidence diff
+  const branch = w.history.importCopy({ title: 'Diff branch', text: 'hello' });
+  w.history.record(branch.id, { kind: 'edit', diff: '--- a/x\n+++ b/x\n+hello\n' });
+  const rawConv = JSON.parse(fs.readFileSync(path.join(cfg.state, 'conversations.json'), 'utf8'));
+  const storedEvidence = rawConv.branches.find((b) => b.id === branch.id).evidence[0];
+  assert.equal(storedEvidence.diff, undefined);
+  assert.ok(storedEvidence.diffFile.endsWith('.diff'));
+  assert.equal(w.history.get(branch.id).evidence[0].diff, '--- a/x\n+++ b/x\n+hello\n');
+
+  // Split global conversations + legacy migration
+  const saved = w.history.saveAi({
+    scope: 'global',
+    title: 'Split global',
+    turns: [{ user: 'hi', assistant: 'hello' }],
+  });
+  assert.ok(fs.existsSync(path.join(cfg.storage, 'global-conversations', 'index.json')));
+  assert.ok(fs.existsSync(path.join(cfg.storage, 'global-conversations', `${saved.id}.json`)));
+  assert.equal(w.history.list('en', 'global').items.length, 1);
+});

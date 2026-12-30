@@ -1,14 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { projectLocation } from '../startup/config.mjs';
+import { base, projectLocation } from '../startup/config.mjs';
 import { Workspace } from './workspace.mjs';
-import { ensure, now, uid } from '../common.mjs';
+import { ensure, inside, now, uid } from '../common.mjs';
 
 export const GRANT_SCOPES = ['read', 'write', 'exec'];
 export const DEFAULT_TTL_MINUTES = 30;
 export const MIN_TTL_MINUTES = 1;
 export const MAX_TTL_MINUTES = 1440;
+export const MAX_ACTIVE_GRANTS = 10;
 
 const scopeSchema = z.enum(['read', 'write', 'exec']);
 const createSchema = z.strictObject({
@@ -53,6 +54,19 @@ export class DirectoryGrants {
       throw error;
     }
     ensure(location.root !== this.cfg.root, 'Directory is already the active workspace');
+    const orbitRoot = fs.realpathSync.native(base);
+    ensure(
+      !inside(orbitRoot, location.root) && !inside(location.root, orbitRoot),
+      'Directory overlaps the Orbit installation',
+    );
+    ensure(
+      ![...this.grants.values()].some((g) => g.root === location.root),
+      'Directory already has an active grant',
+    );
+    ensure(
+      this.grants.size < MAX_ACTIVE_GRANTS,
+      `At most ${MAX_ACTIVE_GRANTS} active directory grants allowed`,
+    );
     const id = uid();
     const state = path.join(this.cfg.state, 'grants', id);
     const scopes = new Set(parsed.scopes);
@@ -148,6 +162,11 @@ export class DirectoryGrants {
       this.onRevoke?.(entry, reason);
     } catch {
       // Never let a revoke listener block cleanup of remaining grants.
+    }
+    try {
+      fs.rmSync(entry.ws.cfg.state, { recursive: true, force: true });
+    } catch {
+      /* Best-effort cleanup of grant state folder. */
     }
     this.onAudit?.(reason, entry.id, 'directory_grant', { root: entry.root });
   }

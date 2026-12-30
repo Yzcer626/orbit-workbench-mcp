@@ -21,6 +21,9 @@ export function errorText(error) {
   if (error.code && error.syscall) return `${error.syscall}: ${error.code}`;
   return clip(error.message || String(error), 1200);
 }
+const TRANSIENT_LOCK = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+export const systemExe = (...parts) => path.join(process.env.SystemRoot || 'C:\\Windows', ...parts);
 export function removeIfExists(file) {
   try {
     fs.unlinkSync(file);
@@ -38,7 +41,18 @@ export function atomic(file, content, mode = 0o600) {
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmp, file);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, file);
+        break;
+      } catch (err) {
+        if (process.platform === 'win32' && TRANSIENT_LOCK.has(err?.code) && attempt < 4) {
+          sleepSync(15 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
   } finally {
     try {
       removeIfExists(tmp);
@@ -52,8 +66,25 @@ export function load(file, fallback) {
 }
 export function loadSafe(file, fallback, parse = (v) => v) {
   if (!fs.existsSync(file)) return fallback;
+  let raw;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+      break;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return fallback;
+      if (TRANSIENT_LOCK.has(err?.code)) {
+        if (attempt < 3) {
+          sleepSync(15 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+      throw err;
+    }
+  }
   try {
-    const value = parse(load(file));
+    const value = parse(JSON.parse(raw));
     return value === undefined ? fallback : value;
   } catch {
     try {
@@ -98,9 +129,22 @@ export function trimmedEnv({ network = false } = {}) {
   };
 }
 
+function probeSocketAlive(endpoint) {
+  return new Promise((resolve) => {
+    const client = net.connect(endpoint);
+    const done = (alive) => {
+      client.destroy();
+      resolve(alive);
+    };
+    client.once('connect', () => done(true));
+    client.once('error', (err) => done(err?.code !== 'ECONNREFUSED' && err?.code !== 'ENOENT'));
+  });
+}
+
 // Kernel-owned IPC lock. Services fail fast; short-lived first-run tasks can wait.
 export async function lockWorkspace(root, waitMs = 0) {
   const name = 'orbit-workbench-' + hash(process.platform === 'win32' ? root.toLowerCase() : root);
+  const fileSocket = process.platform !== 'win32' && process.platform !== 'linux';
   const endpoint =
     process.platform === 'win32'
       ? '\\\\.\\pipe\\' + name
@@ -108,12 +152,24 @@ export async function lockWorkspace(root, waitMs = 0) {
         ? '\0' + name
         : path.join('/tmp', name);
   const deadline = Date.now() + waitMs;
+  let cleanedStale = false;
   for (;;) {
     const server = net.createServer((socket) => socket.destroy());
     try {
       await once(server.listen(endpoint), 'listening');
       return server;
     } catch (cause) {
+      if (cause.code === 'EADDRINUSE' && fileSocket && !cleanedStale) {
+        cleanedStale = true;
+        if (!(await probeSocketAlive(endpoint))) {
+          try {
+            removeIfExists(endpoint);
+          } catch {
+            /* Best-effort stale socket removal. */
+          }
+          continue;
+        }
+      }
       if (cause.code !== 'EADDRINUSE' || Date.now() >= deadline)
         throw Object.assign(
           new Error('This workspace already has an Orbit service or the lock is unavailable.', { cause }),

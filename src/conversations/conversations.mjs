@@ -1,6 +1,11 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { translator } from '../../shared/i18n/index.js';
 import { ensure, hash, loadSafe, save, uid, now, clip, errorText } from '../common.mjs';
+
+const SYNC_WAIT = new Int32Array(new SharedArrayBuffer(4));
+const sleepSync = (ms) => Atomics.wait(SYNC_WAIT, 0, 0, ms);
+const validFileId = (id) => typeof id === 'string' && /^[\w-]+$/.test(id);
 import {
   sourceRoots,
   sourcePath,
@@ -43,7 +48,9 @@ function markdown(turns, compact, t) {
         const key = block
           .split('\n')
           .find((line) =>
-            /^(?:[-*] )?(?:目标|决定|决策|待办|约束|TODO|Decision|Goal|Constraint)[:：]/i.test(line),
+            /^(?:[-*] )?(?:\*\*)?(?:目标|决定|决策|待办|约束|TODO|Decision|Goal|Constraint)(?:\*\*)?[:：]/i.test(
+              line,
+            ),
           );
         if (key) decisions.push('#' + (i + 1) + ' · ' + clip(key, 240));
       }
@@ -90,6 +97,25 @@ function parseGlobalConversations(raw) {
   );
   return raw;
 }
+function parseGlobalIndex(raw) {
+  ensure(
+    raw &&
+      typeof raw === 'object' &&
+      Array.isArray(raw.ids) &&
+      raw.meta &&
+      typeof raw.meta === 'object' &&
+      !Array.isArray(raw.meta),
+    'Invalid global conversations index',
+  );
+  return raw;
+}
+function parseGlobalBranch(raw) {
+  ensure(
+    raw && typeof raw === 'object' && typeof raw.id === 'string' && raw.log && Array.isArray(raw.log.turns),
+    'Invalid global conversation branch',
+  );
+  return raw;
+}
 function parseHint(raw) {
   ensure(raw && typeof raw === 'object' && !Array.isArray(raw), 'Invalid refresh hint');
   return raw;
@@ -98,17 +124,18 @@ export class Conversations {
   constructor(cfg) {
     this.cfg = cfg;
     this.file = path.join(cfg.state, 'conversations.json');
+    this.diffsDir = path.join(cfg.state, 'diffs');
     this.data = loadSafe(
       this.file,
       { sources: [], branches: [], meta: {}, selected: null },
       parseConversations,
     );
     this.globalFile = path.join(cfg.storage, 'global-conversations.json');
-    this.globalData = loadSafe(
-      this.globalFile,
-      { branches: [], meta: {}, selected: null },
-      parseGlobalConversations,
-    );
+    this.globalDir = path.join(cfg.storage, 'global-conversations');
+    this.globalIndexFile = path.join(this.globalDir, 'index.json');
+    this.globalLockFile = path.join(this.globalDir, '.lock');
+    this.globalData = { branches: [], meta: {}, selected: null };
+    this.reloadGlobal();
     this.hintFile = path.join(cfg.state, 'refresh.json');
     this.index = new Map();
     this.errors = [];
@@ -116,18 +143,131 @@ export class Conversations {
     this.pending = new Map();
     this.refresh();
   }
+  withGlobalLock(fn) {
+    fs.mkdirSync(this.globalDir, { recursive: true, mode: 0o700 });
+    const deadline = Date.now() + 3000;
+    let acquired = false;
+    while (!acquired) {
+      try {
+        const fd = fs.openSync(this.globalLockFile, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, String(process.pid));
+        } finally {
+          fs.closeSync(fd);
+        }
+        acquired = true;
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+        try {
+          const st = fs.statSync(this.globalLockFile);
+          if (Date.now() - st.mtimeMs > 10_000) {
+            fs.rmSync(this.globalLockFile, { force: true });
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        ensure(Date.now() < deadline, 'Global conversations busy. Retry shortly.');
+        sleepSync(25);
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      try {
+        fs.rmSync(this.globalLockFile, { force: true });
+      } catch {}
+    }
+  }
+  globalBranchFile(id) {
+    ensure(validFileId(id), 'Invalid global conversation ID');
+    return path.join(this.globalDir, `${id}.json`);
+  }
+  writeDiff(diff) {
+    if (typeof diff !== 'string' || !diff.length) return null;
+    fs.mkdirSync(this.diffsDir, { recursive: true, mode: 0o700 });
+    const file = `${uid()}.diff`;
+    fs.writeFileSync(path.join(this.diffsDir, file), diff, { mode: 0o600 });
+    return file;
+  }
+  readDiff(file) {
+    if (typeof file !== 'string' || !/^[\w-]+\.diff$/.test(file)) return undefined;
+    try {
+      return fs.readFileSync(path.join(this.diffsDir, file), 'utf8');
+    } catch {
+      return undefined;
+    }
+  }
+  cleanupUnreferencedDiffs(candidates) {
+    if (!candidates.length) return;
+    const active = new Set();
+    for (const b of this.data.branches) {
+      for (const e of b.evidence || []) if (e?.diffFile) active.add(e.diffFile);
+    }
+    for (const file of candidates) {
+      if (file && !active.has(file) && /^[\w-]+\.diff$/.test(file)) {
+        try {
+          fs.rmSync(path.join(this.diffsDir, file), { force: true });
+        } catch {}
+      }
+    }
+  }
   persist() {
     save(this.file, this.data);
   }
-  persistGlobal() {
-    save(this.globalFile, this.globalData);
+  persistGlobal(changedIds = null, deletedIds = []) {
+    fs.mkdirSync(this.globalDir, { recursive: true, mode: 0o700 });
+    const toWrite = changedIds
+      ? this.globalData.branches.filter((b) => changedIds.includes(b.id))
+      : this.globalData.branches;
+    for (const branch of toWrite) save(this.globalBranchFile(branch.id), branch);
+    for (const id of deletedIds) {
+      if (validFileId(id)) {
+        try {
+          fs.rmSync(this.globalBranchFile(id), { force: true });
+        } catch {}
+      }
+    }
+    save(this.globalIndexFile, {
+      selected: this.globalData.selected,
+      meta: this.globalData.meta,
+      ids: this.globalData.branches.map((b) => b.id),
+    });
   }
   reloadGlobal() {
-    this.globalData = loadSafe(
-      this.globalFile,
-      { branches: [], meta: {}, selected: null },
-      parseGlobalConversations,
-    );
+    if (!fs.existsSync(this.globalIndexFile) && fs.existsSync(this.globalFile)) {
+      this.withGlobalLock(() => {
+        if (fs.existsSync(this.globalIndexFile) || !fs.existsSync(this.globalFile)) return;
+        const legacy = loadSafe(
+          this.globalFile,
+          { branches: [], meta: {}, selected: null },
+          parseGlobalConversations,
+        );
+        this.globalData = legacy;
+        this.persistGlobal();
+        try {
+          fs.rmSync(this.globalFile, { force: true });
+        } catch {}
+      });
+    }
+    if (!fs.existsSync(this.globalIndexFile)) {
+      this.globalData = { branches: [], meta: {}, selected: null };
+      return;
+    }
+    const index = loadSafe(this.globalIndexFile, { selected: null, meta: {}, ids: [] }, parseGlobalIndex);
+    const branches = [];
+    for (const id of index.ids) {
+      if (!validFileId(id)) continue;
+      const file = this.globalBranchFile(id);
+      if (!fs.existsSync(file)) continue;
+      const branch = loadSafe(file, null, parseGlobalBranch);
+      if (branch) branches.push(branch);
+    }
+    this.globalData = {
+      selected: index.selected ?? null,
+      meta: index.meta || {},
+      branches,
+    };
   }
   poll() {
     const hint = loadSafe(this.hintFile, {}, parseHint);
@@ -247,12 +387,17 @@ export class Conversations {
     this.cancel();
     this.reloadGlobal();
     if (this.globalData.branches.some((b) => b.id === id)) {
-      this.globalData.branches = this.globalData.branches.filter((b) => b.id !== id);
-      if (this.globalData.selected === id) this.globalData.selected = null;
-      delete this.globalData.meta[id];
-      this.persistGlobal();
+      this.withGlobalLock(() => {
+        this.reloadGlobal();
+        this.globalData.branches = this.globalData.branches.filter((b) => b.id !== id);
+        if (this.globalData.selected === id) this.globalData.selected = null;
+        delete this.globalData.meta[id];
+        this.persistGlobal([], [id]);
+      });
       return this.list(undefined, scope || 'global');
     }
+    const droppedBranch = this.data.branches.find((b) => b.id === id);
+    const droppedDiffs = (droppedBranch?.evidence || []).map((e) => e?.diffFile).filter(Boolean);
     const removed = [...this.index.values()].filter((c) => c.source === id).map((c) => c.id);
     this.data.sources = this.data.sources.filter((s) => s.id !== id);
     this.data.branches = this.data.branches.filter((b) => b.id !== id);
@@ -260,6 +405,7 @@ export class Conversations {
       if (this.data.selected === key) this.data.selected = null;
       delete this.data.meta[key];
     }
+    this.cleanupUnreferencedDiffs(droppedDiffs);
     this.persist();
     return this.refresh(undefined, scope || 'workspace');
   }
@@ -275,7 +421,7 @@ export class Conversations {
     this.persist();
     return this.list();
   }
-  get(id, locale = 'en') {
+  get(id, locale = 'en', { hydrateDiffs = true } = {}) {
     const globalItem = this.globalData.branches.find((b) => b.id === id);
     const item =
       globalItem ||
@@ -293,6 +439,12 @@ export class Conversations {
       text?.replace(/^(?:Fork · \d+ · )+/, (prefix) =>
         prefix.replace(/Fork/g, (word) => (depth-- > 0 ? t('forkPrefix') : word)),
       );
+    const rawEvidence = record.evidence || [];
+    const evidence = hydrateDiffs
+      ? rawEvidence.map((e) =>
+          e?.diffFile && e.diff === undefined ? { ...e, diff: this.readDiff(e.diffFile) } : e,
+        )
+      : rawEvidence;
     return {
       ...record,
       ...meta,
@@ -314,14 +466,14 @@ export class Conversations {
       last,
       turns: log.turns,
       selectedTurn: Math.min(meta.turn || last, last),
-      evidence: record.evidence || [],
+      evidence,
     };
   }
   list(locale, scope = 'workspace') {
     if (scope === 'global') {
       const items = [...this.globalData.branches]
         .map(({ id }) => {
-          const { turns, evidence, ...meta } = this.get(id, locale);
+          const { turns, evidence, ...meta } = this.get(id, locale, { hydrateDiffs: false });
           return { ...meta, count: turns.length };
         })
         .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.at.localeCompare(a.at));
@@ -337,7 +489,7 @@ export class Conversations {
     }
     const items = [...this.index.values(), ...this.data.branches]
       .map(({ id }) => {
-        const { turns, evidence, ...meta } = this.get(id, locale);
+        const { turns, evidence, ...meta } = this.get(id, locale, { hydrateDiffs: false });
         return { ...meta, count: turns.length };
       })
       .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.at.localeCompare(a.at));
@@ -383,25 +535,36 @@ export class Conversations {
   }
   update({ id, title, pinned, archived, turn, select }) {
     this.reloadGlobal();
-    const c = this.get(id);
-    const store = c.scope === 'global' ? this.globalData : this.data;
-    const meta = (store.meta[id] ??= {});
-    if (title !== undefined) {
-      ensure(validTitle(title), 'Invalid title');
-      meta.title = redactSecrets(redact(title));
+    const initial = this.get(id, 'en', { hydrateDiffs: false });
+    const applyUpdate = () => {
+      const c = this.get(id, 'en', { hydrateDiffs: false });
+      const store = c.scope === 'global' ? this.globalData : this.data;
+      const meta = (store.meta[id] ??= {});
+      if (title !== undefined) {
+        ensure(validTitle(title), 'Invalid title');
+        meta.title = redactSecrets(redact(title));
+      }
+      if (typeof pinned === 'boolean') meta.pinned = pinned;
+      if (typeof archived === 'boolean') meta.archived = archived;
+      if (turn !== undefined) {
+        ensure(Number.isInteger(turn) && c.turns[turn - 1]?.complete, 'Select a complete turn');
+        meta.turn = turn;
+      }
+      if (select) {
+        store.selected = id;
+        meta.at = now();
+      }
+      if (c.scope === 'global') this.persistGlobal([]);
+      else this.persist();
+    };
+    if (initial.scope === 'global') {
+      this.withGlobalLock(() => {
+        this.reloadGlobal();
+        applyUpdate();
+      });
+    } else {
+      applyUpdate();
     }
-    if (typeof pinned === 'boolean') meta.pinned = pinned;
-    if (typeof archived === 'boolean') meta.archived = archived;
-    if (turn !== undefined) {
-      ensure(Number.isInteger(turn) && c.turns[turn - 1]?.complete, 'Select a complete turn');
-      meta.turn = turn;
-    }
-    if (select) {
-      store.selected = id;
-      meta.at = now();
-    }
-    if (c.scope === 'global') this.persistGlobal();
-    else this.persist();
     return this.get(id);
   }
   saveAi({ scope = 'workspace', id, title, turns }) {
@@ -451,53 +614,62 @@ export class Conversations {
       messages.push({ role: 'assistant', text: redactSecrets(redact(turn.assistant)), at });
       return { complete: true, messages };
     });
-    const store = scope === 'global' ? this.globalData : this.data;
-    const persist = () => (scope === 'global' ? this.persistGlobal() : this.persist());
-    if (id) {
-      const existing = store.branches.find((b) => b.id === id && b.host === 'ai');
-      ensure(existing, 'Unknown AI conversation in this scope');
-      if (title !== undefined) {
-        ensure(validTitle(title), 'Invalid title');
-        existing.title = redactSecrets(redact(title.trim()));
+    const applySave = () => {
+      const store = scope === 'global' ? this.globalData : this.data;
+      const persist = (branchId) => (scope === 'global' ? this.persistGlobal([branchId]) : this.persist());
+      if (id) {
+        const existing = store.branches.find((b) => b.id === id && b.host === 'ai');
+        ensure(existing, 'Unknown AI conversation in this scope');
+        if (title !== undefined) {
+          ensure(validTitle(title), 'Invalid title');
+          existing.title = redactSecrets(redact(title.trim()));
+        }
+        existing.log.turns.push(...converted);
+        existing.log.digest = versionOf(existing.log.turns);
+        existing.log.at = ts;
+        store.selected = existing.id;
+        persist(existing.id);
+        return {
+          id: existing.id,
+          scope,
+          title: existing.title,
+          turns: existing.log.turns.length,
+          version: existing.log.digest,
+          at: existing.log.at,
+        };
       }
-      existing.log.turns.push(...converted);
-      existing.log.digest = versionOf(existing.log.turns);
-      existing.log.at = ts;
-      store.selected = existing.id;
-      persist();
-      return {
-        id: existing.id,
+      ensure(validTitle(title), 'Invalid title');
+      ensure(store.branches.length < 100, 'Archive externally and remove unused branches');
+      const cleanTitle = redactSecrets(redact(title.trim()));
+      const branch = {
+        id: uid(),
+        host: 'ai',
         scope,
-        title: existing.title,
-        turns: existing.log.turns.length,
-        version: existing.log.digest,
-        at: existing.log.at,
+        savedByAi: true,
+        title: cleanTitle,
+        workspace: scope === 'workspace' ? this.cfg.root : null,
+        log: { turns: converted, digest: versionOf(converted), at: ts },
+        evidence: [],
       };
+      store.branches.push(branch);
+      store.selected = branch.id;
+      persist(branch.id);
+      return {
+        id: branch.id,
+        scope,
+        title: branch.title,
+        turns: branch.log.turns.length,
+        version: branch.log.digest,
+        at: branch.log.at,
+      };
+    };
+    if (scope === 'global') {
+      return this.withGlobalLock(() => {
+        this.reloadGlobal();
+        return applySave();
+      });
     }
-    ensure(validTitle(title), 'Invalid title');
-    ensure(store.branches.length < 100, 'Archive externally and remove unused branches');
-    const cleanTitle = redactSecrets(redact(title.trim()));
-    const branch = {
-      id: uid(),
-      host: 'ai',
-      scope,
-      savedByAi: true,
-      title: cleanTitle,
-      workspace: scope === 'workspace' ? this.cfg.root : null,
-      log: { turns: converted, digest: versionOf(converted), at: ts },
-      evidence: [],
-    };
-    store.branches.push(branch);
-    store.selected = branch.id;
-    persist();
-    return {
-      id: branch.id,
-      scope,
-      title: branch.title,
-      turns: branch.log.turns.length,
-      version: branch.log.digest,
-      at: branch.log.at,
-    };
+    return applySave();
   }
   slice({ id, turn, version }) {
     this.refresh();
@@ -513,6 +685,13 @@ export class Conversations {
   }
   branch(params, baseline) {
     const c = this.slice(params);
+    const evidence = structuredClone(c.evidence).map((e) => {
+      if (e?.diffFile && e.diff !== undefined) {
+        const { diff, ...rest } = e;
+        return rest;
+      }
+      return e;
+    });
     return {
       id: uid(),
       host: 'orbit',
@@ -527,7 +706,7 @@ export class Conversations {
       parentWorkspace: c.workspace,
       baseline,
       log: { turns: structuredClone(c.turns), at: now(), digest: versionOf(c.turns), skipped: c.skipped },
-      evidence: structuredClone(c.evidence),
+      evidence,
     };
   }
   retain(branch) {
@@ -572,8 +751,19 @@ export class Conversations {
   record(id, evidence) {
     const branch = this.data.branches.find((b) => b.id === id);
     if (!branch) return;
-    branch.evidence.push({ ...evidence, turn: branch.log.turns.length, at: now() });
+    const entry = { ...evidence, turn: branch.log.turns.length, at: now() };
+    if (typeof entry.diff === 'string' && entry.diff.length) {
+      const diffFile = this.writeDiff(entry.diff);
+      if (diffFile) {
+        delete entry.diff;
+        entry.diffFile = diffFile;
+      }
+    }
+    branch.evidence.push(entry);
+    const dropped =
+      branch.evidence.length > 30 ? branch.evidence.slice(0, branch.evidence.length - 30) : [];
     branch.evidence = branch.evidence.slice(-30);
+    this.cleanupUnreferencedDiffs(dropped.map((e) => e?.diffFile).filter(Boolean));
     this.persist();
   }
   preview(params, context = '') {

@@ -14,16 +14,32 @@ const update = z.strictObject({
 });
 const file = (storage) => path.join(storage, 'permissions.json');
 
+const modeCache = new Map();
 // A pre-v2 Turbo grant did not cover edits, Git or previously read-only
 // workspaces. Never widen a saved grant on upgrade. Re-read across services.
 export function globalMode(storage) {
+  const target = file(storage);
+  let key = 'missing';
   try {
-    const saved = policy.safeParse(load(file(storage), null));
-    return saved.success ? saved.data.mode : 'review';
-  } catch (error) {
-    if (error instanceof SyntaxError) return 'review';
-    throw error;
+    const stat = fs.statSync(target);
+    key = `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
   }
+  const cached = modeCache.get(target);
+  if (cached && cached.key === key) return cached.mode;
+  let resolved = 'review';
+  if (key !== 'missing') {
+    try {
+      const saved = policy.safeParse(load(target, null));
+      resolved = saved.success ? saved.data.mode : 'review';
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  if (modeCache.size > 64) modeCache.clear();
+  modeCache.set(target, { key, mode: resolved });
+  return resolved;
 }
 
 export class Permissions {
@@ -36,7 +52,9 @@ export class Permissions {
   update(input) {
     const { mode, expectedMode } = update.parse(input);
     this.evaluate({ expectedMode });
-    save(file(this.cfg.storage), { version: 2, mode });
+    const target = file(this.cfg.storage);
+    save(target, { version: 2, mode });
+    modeCache.delete(target);
   }
   evaluate({ external = false, expectedMode } = {}) {
     ensure(fs.realpathSync.native(this.cfg.root) === this.cfg.root, 'Workspace root changed');

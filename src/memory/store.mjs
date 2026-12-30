@@ -11,7 +11,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export function redactSecrets(text) {
   return text
     .replace(
-      /-----BEGIN [^\n-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n-]*PRIVATE KEY-----|$)/gi,
+      /-----BEGIN [^\n-]*PRIVATE KEY-----[\s\S]*?-----END [^\n-]*PRIVATE KEY-----/gi,
       '[private key removed]',
     )
     .replace(
@@ -19,7 +19,12 @@ export function redactSecrets(text) {
       '[redacted]',
     )
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-    .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[redacted]');
+    .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[redacted]')
+    .replace(
+      /\b((?:api[_-]?key|password|passwd|secret|access[_-]?token|refresh[_-]?token|token|cookie)\s*[:=]\s*["']?)[^\s"'&;,\n]{6,}/gi,
+      '$1[redacted]',
+    )
+    .replace(/(#(?:key|token|access_token)=)[^\s&]+/gi, '$1[redacted]');
 }
 
 function emptyMemory() {
@@ -315,8 +320,8 @@ export class NoteStore {
     const current = this.items.find((n) => n.id === id);
     ensure(current, 'Unknown note');
     const next = this.items.filter((n) => n.id !== id);
-    removeIfExists(this.bodyPath(id));
     save(this.indexFile, next);
+    removeIfExists(this.bodyPath(id));
     this.items = next;
     return { id: current.id, deleted: true };
   }

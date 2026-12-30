@@ -176,9 +176,23 @@ export class Workbench {
   }
   deleteNote(scope = 'workspace', id, session = 'console') {
     ensure(!this.closed && this.sessions.has(session), 'Session ended');
-    const result = this.noteStore(scope).delete(id);
-    this.audit('deleted', result.id, scope === 'global' ? 'global_note' : 'workspace_note', { session });
-    return result;
+    const runDelete = () => {
+      const result = this.noteStore(scope).delete(id);
+      this.audit('deleted', result.id, scope === 'global' ? 'global_note' : 'workspace_note', { session });
+      return result;
+    };
+    if (session === 'console') return runDelete();
+    const { action, mode } = this.permissions.evaluate();
+    if (action === 'run') return runDelete();
+    const note = this.noteStore(scope).read(id, { from: 1, limit: 1 });
+    return this.request(
+      'note_delete',
+      `Delete ${scope} note · ${note.title}`,
+      JSON.stringify({ scope, id, title: note.title }, null, 2),
+      runDelete,
+      session,
+      { expectedMode: mode },
+    );
   }
   saveConversation(params, session = 'console') {
     ensure(!this.closed && this.sessions.has(session), 'Session ended');
@@ -277,11 +291,12 @@ export class Workbench {
     };
     if (action === 'ask') r.timer = setTimeout(() => this.expire(), 600001).unref();
     this.reviews.set(r.id, r);
-    if (this.reviews.size > 60) {
+    while (this.reviews.size > 60) {
       const old = [...this.reviews.values()].find(
         (x) => !active(x) && !['pending', 'running'].includes(x.result?.verification),
       );
-      if (old) this.reviews.delete(old.id);
+      if (!old) break;
+      this.reviews.delete(old.id);
     }
     if (action === 'run') return this.execute(r, true);
     this.audit('requested', r.id, kind, { session });
@@ -289,93 +304,62 @@ export class Workbench {
   }
   async read(name, input, session, handler) {
     ensure(!this.closed && this.sessions.has(session), 'Session ended');
-    if (input?.grantId) {
-      const resolved = this.directoryGrants.resolveWorkspace(input.grantId, 'read');
-      const mode = this.permissions.resolve().mode;
-      const result = await handler(input, mode, resolved.ws);
-      if (!this.closed) {
-        this.audit('done', uid(), 'read', {
-          session,
-          grantId: resolved.grant.id,
-          step: { kind: 'read', tool: name, status: 'done' },
-        });
-      }
-      return result;
-    }
+    const resolved = input?.grantId ? this.directoryGrants.resolveWorkspace(input.grantId, 'read') : null;
+    const targetWs = resolved ? resolved.ws : this.ws;
     const { action, mode } = this.permissions.evaluate();
     if (action === 'run') {
-      const result = await handler(input, mode, this.ws);
+      const result = await handler(input, mode, targetWs);
       const previous = this.activity[0];
       if (
         !this.closed &&
-        (previous?.step?.tool !== name || previous.step.reviewId || previous.session !== session)
+        (resolved ||
+          previous?.step?.tool !== name ||
+          previous.step.reviewId ||
+          previous.session !== session)
       )
-        this.audit('done', uid(), 'read', { session, step: { kind: 'read', tool: name, status: 'done' } });
+        this.audit('done', uid(), 'read', {
+          session,
+          ...(resolved ? { grantId: resolved.grant.id } : {}),
+          step: { kind: 'read', tool: name, status: 'done' },
+        });
       return result;
     }
     return this.request(
       'read',
       name,
       JSON.stringify(input, null, 2),
-      () => handler(input, mode, this.ws),
+      () => {
+        const ws = input?.grantId
+          ? this.directoryGrants.resolveWorkspace(input.grantId, 'read').ws
+          : this.ws;
+        return handler(input, mode, ws);
+      },
       session,
       { expectedMode: mode },
     );
   }
   propose({ title, operations, checkpoint, verifyCommand, grantId }, session = 'console', expectedMode) {
-    if (grantId) {
-      ensure(!this.closed && this.sessions.has(session), 'Session ended');
-      ensure(!this.busy, 'Another change is executing. Retry shortly.');
-      const resolved = this.directoryGrants.resolveWorkspace(grantId, 'write');
-      const plan = checkpoint ? resolved.ws.undo(checkpoint) : resolved.ws.changes(operations);
-      if (verifyCommand !== undefined) commandLine.parse(verifyCommand);
-      const labels = {
-        restoreId: checkpoint,
-        importPath: operations?.[0]?.kind === 'image' ? operations[0].path : undefined,
-      };
-      this.busy = true;
-      let result;
-      try {
-        result = resolved.ws.apply(plan, title, labels);
-        this.audit('done', result.checkpoint, 'edit', { session, grantId: resolved.grant.id });
-      } finally {
-        this.busy = false;
-      }
-      if (!verifyCommand) {
-        return { status: 'done', result, diff: clip(plan.diff, 30000) };
-      }
-      return this.run({ command: verifyCommand, grantId }, session).then(
-        (cmd) => {
-          if (cmd?.result?.jobId) {
-            result.jobId = cmd.result.jobId;
-            result.verification = 'running';
-          }
-          return { status: 'done', result, diff: clip(plan.diff, 30000) };
-        },
-        (e) => {
-          result.verification = 'unverified';
-          result.verificationError = errorText(e);
-          return { status: 'done', result, diff: clip(plan.diff, 30000) };
-        },
-      );
-    }
+    const resolved = grantId ? this.directoryGrants.resolveWorkspace(grantId, 'write') : null;
+    const targetWs = resolved ? resolved.ws : this.ws;
     const { mode } = this.permissions.evaluate({ expectedMode });
-    const plan = checkpoint ? this.ws.undo(checkpoint) : this.ws.changes(operations);
+    const plan = checkpoint ? targetWs.undo(checkpoint) : targetWs.changes(operations);
     if (verifyCommand !== undefined) commandLine.parse(verifyCommand);
     const labels = {
       restoreId: checkpoint,
       importPath: operations?.[0]?.kind === 'image' ? operations[0].path : undefined,
+      ...(grantId ? { grantId } : {}),
     };
     const item = this.request(
       checkpoint ? 'restore' : 'edit',
       title,
       plan.diff,
       (r) => {
-        const result = this.ws.apply(plan, title, labels);
+        const ws = grantId ? this.directoryGrants.resolveWorkspace(grantId, 'write').ws : this.ws;
+        const result = ws.apply(plan, title, labels);
         r.result = result;
         this.record(r.branch, { kind: 'edit', ...result, diff: clip(redact(plan.diff), 12000) });
         if (!verifyCommand) return result;
-        return this.run({ command: verifyCommand }, session, {
+        return this.run({ command: verifyCommand, ...(grantId ? { grantId } : {}) }, session, {
           parentId: r.id,
           expectedMode: r.mode,
         }).then(
@@ -462,44 +446,33 @@ export class Workbench {
     // Parse into a fresh object: subsequent edits to the caller's input cannot alter a pending command.
     const spec = jobInput.parse(input);
     const name = commandName(spec.command);
-    if (spec.grantId) {
-      const resolved = this.directoryGrants.resolveWorkspace(spec.grantId, 'exec');
-      const mode = this.permissions.resolve().mode;
+    const resolvedGrant = spec.grantId ? this.directoryGrants.resolveWorkspace(spec.grantId, 'exec') : null;
+    const decision = this.permissions.evaluate({ expectedMode });
+    const { mode, action, source, reason } = decision;
+    if (resolvedGrant) {
       ensure(
         !isolatedMode(mode),
         'External directory exec is blocked in sandbox/workspace mode. Switch to review/turbo or use read/write scopes only.',
       );
-      const decision = {
-        mode,
-        source: 'grant',
-        action: 'run',
-        reason: 'Temporary directory grant',
-      };
-      this.audit('run', name, 'policy', { session, mode, source: 'grant', grantId: spec.grantId });
-      const { branch } = this.sessions.get(session);
+    }
+    this.audit(action, name, 'policy', {
+      session,
+      mode,
+      source,
+      reason,
+      ...(spec.grantId ? { grantId: spec.grantId } : {}),
+    });
+    const parent = this.reviews.get(parentId)?.result;
+    const start = async () => {
+      const grant = spec.grantId ? this.directoryGrants.resolveWorkspace(spec.grantId, 'exec') : null;
+      const branch = this.sessions.get(session)?.branch;
       const started = await this.jobs.start(spec, {
         session,
         branch,
         decision,
         parent: parentId,
-        cwd: resolved.ws.root,
-        grantId: spec.grantId,
+        ...(grant ? { cwd: grant.ws.root, grantId: spec.grantId } : {}),
       });
-      this.audit('launch', started.jobId, name, {
-        session,
-        mode,
-        source: 'grant',
-        grantId: spec.grantId,
-      });
-      return { status: 'done', result: started };
-    }
-    const decision = this.permissions.evaluate({ expectedMode });
-    const { mode, action, source, reason } = decision;
-    this.audit(action, name, 'policy', { session, mode, source, reason });
-    const parent = this.reviews.get(parentId)?.result;
-    const start = async () => {
-      const { branch } = this.sessions.get(session);
-      const started = await this.jobs.start(spec, { session, branch, decision, parent: parentId });
       if (parent)
         Object.assign(parent, started, {
           verification: parent.verificationError ? parent.verification : 'running',
@@ -509,13 +482,20 @@ export class Workbench {
         ...started,
         status: 'running',
       };
-      this.audit('launch', started.jobId, name, { session, mode, source, reason, step });
+      this.audit('launch', started.jobId, name, {
+        session,
+        mode,
+        source,
+        reason,
+        step,
+        ...(spec.grantId ? { grantId: spec.grantId } : {}),
+      });
       return started;
     };
     // Automatic commands do not create a review. Existing pending requests are never auto-drained.
     if (action === 'run') return { status: 'done', result: await start() };
     const detail = {
-      project: this.cfg.root,
+      project: resolvedGrant ? resolvedGrant.ws.root : this.cfg.root,
       shell: commandShell,
       ...spec,
       mode,
@@ -700,6 +680,37 @@ export class Workbench {
       workspaceNotes: this.listNotes('workspace', { includeArchived: true }),
       globalNotes: this.listNotes('global', { includeArchived: true }),
       busy: this.busy,
+    };
+  }
+  panelStatus(sessionId) {
+    this.expire();
+    this.history.poll();
+    const chosen = this.sessions.get(sessionId);
+    if (!chosen) return null;
+    const { root, publicOrigin, projectId } = this.cfg;
+    const reviews = [...this.reviews.values()]
+      .reverse()
+      .slice(0, 18)
+      .map((r) => {
+        const view = reviewView(r, true);
+        return {
+          id: view.id,
+          kind: view.kind,
+          at: view.at,
+          status: view.status,
+          verification: view.verification,
+        };
+      });
+    return {
+      projectId,
+      project: path.basename(root),
+      remote: !!publicOrigin,
+      permissions: this.permissions.resolve(),
+      reviews,
+      jobs: this.jobs.list(),
+      notes: this.listNotes('workspace', { includeArchived: true }).map(({ id, at }) => ({ id, at })),
+      checkpoints: this.ws.list().map(({ id, status, at }) => ({ id, status, at })),
+      selected: chosen.branch ? { id: chosen.branch.slice(0, 8), type: 'Bound conversation' } : null,
     };
   }
   conversation(action, p) {
