@@ -8,6 +8,8 @@
 - `npm run setup` prepares Orbit dependencies before the first launch. Disable forwarding without starting the service.
 - Separated console pages, styles, workbench responsibilities and server modules. Shared translations and grouped Windows resources. Both entry points, MCP contracts and storage locations remain unchanged.
 - Added checks for documentation pairs, local links, commands, assets and the tool catalog.
+- Aligned temporary directory grants and MCP note deletion with global permissions, extended `grantId` to code intelligence, image import and checkpoint tools, and added grant caps, overlap checks and external edit verification.
+- Improved workspace switching, profile fingerprinting, transient lock recovery, split global conversation storage and externalized diffs, polling caches, configurable console request timeout and unsaved workspace memory draft protection.
 
 ## 2.1.0 baseline and upgrade notes
 

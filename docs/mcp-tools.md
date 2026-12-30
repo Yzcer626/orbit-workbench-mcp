@@ -57,30 +57,30 @@ stdio 模式不开放 HTTP MCP 服务，但仍需要本机审批台。服务启�
 
 ## 工具目录
 
-| 名称                                                                                                                       | 用途                                                                                                      |
-| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `project_info`                                                                                                             | 全局权限模式、命令解释器、预览源、当前任务、记忆策略、笔记与会话压缩策略                                  |
-| `directory_grant_list`                                                                                                     | 只读列出本机控制台授予的临时目录授权（无法通过 MCP 创建或扩权）                                           |
-| `handoff_read`                                                                                                             | 无参数。只等待当前调用的本机单次交接；不能枚举会话、指定路径或传入会话 ID                                 |
-| `list_files`                                                                                                               | 限定目录、深度和分页；文件夹名以 `/` 结尾                                                                 |
-| `read_file` / `read_context`                                                                                               | 行号从 1 开始；后者一次最多读 8 份摘要                                                                    |
-| `search_code`                                                                                                              | 字面匹配或 RE2 正则，支持目录、大小写、后缀过滤                                                           |
-| `code_intelligence`                                                                                                        | `symbols`、`diagnostics`、`definition`、`references`、`completions`、`hover`；行列从 1 开始               |
-| `list_guides`                                                                                                              | 定位 AGENTS、GEMINI、CLAUDE、SKILL 和规则/工作流 Markdown；用 `read_file` 读取                            |
-| `read_image` / `import_image`                                                                                              | 读取图片或导入新图片，支持 PNG/JPEG/WebP/GIF                                                              |
-| `export_file`                                                                                                              | 在 MCP 会话内按偏移读取允许的文件，返回 Base64 分块，不生成公开链接                                       |
-| `propose_changes`                                                                                                          | 提交批量编辑，可选 `verifyCommand` 指定写入后按全局权限执行的实际命令                                     |
-| `review_list` / `review_status`                                                                                            | 查询本进程最近的审批记录；可等待最多 20 秒                                                                |
-| `checkpoint_list` / `checkpoint_restore`                                                                                   | 最近 40 个检查点摘要、申请反向修改，不覆盖更新过的文件                                                    |
-| `git_inspect` / `git_change`                                                                                               | 状态、历史、差异、分支和 Git 写操作；必须选择仓库根目录                                                   |
-| `job_start` / `job_logs` / `job_stop`                                                                                      | 请求启动命令、查询日志和退出码、直接停止 Orbit 自己启动的任务                                             |
-| `browser_test`                                                                                                             | 隔离浏览器执行步骤，返回可访问性快照、截图、日志和网络摘要                                                |
-| `workspace_memory_read` / `workspace_memory_update`                                                                        | 读取或更新当前工作区记忆（最多 4000 字符，保留最近 3 份覆盖快照）；更新需带当前 `version`                 |
-| `workspace_note_list` / `workspace_note_read` / `workspace_note_save` / `workspace_note_archive` / `workspace_note_delete` | 当前工作区独立笔记，支持按行分页读取（`from`/`limit`）、归档与删除；更新需带 `id` 和当前 `version`        |
-| `global_note_list` / `global_note_read` / `global_note_save` / `global_note_archive` / `global_note_delete`                | 跨工作区共享的全局笔记，支持按行分页读取（`from`/`limit`）、归档与删除；更新需带 `id` 和当前 `version`    |
-| `conversation_save`                                                                                                        | 将本次会话按序写入工作区或全局会话（支持追加与 `toolCalls` 记录；压缩遵循 `conversationPolicy.compress`） |
+| 名称                                                                                                                       | 用途                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `project_info`                                                                                                             | 全局权限模式、命令解释器、预览源、当前任务、记忆策略、笔记与会话压缩策略                                                       |
+| `directory_grant_list`                                                                                                     | 只读列出本机控制台授予的临时目录授权（无法通过 MCP 创建或扩权）                                                                |
+| `handoff_read`                                                                                                             | 无参数。只等待当前调用的本机单次交接；不能枚举会话、指定路径或传入会话 ID                                                      |
+| `list_files`                                                                                                               | 限定目录、深度和分页；文件夹名以 `/` 结尾                                                                                      |
+| `read_file` / `read_context`                                                                                               | 行号从 1 开始；后者一次最多读 8 份摘要                                                                                         |
+| `search_code`                                                                                                              | 字面匹配或 RE2 正则，支持目录、大小写、后缀过滤                                                                                |
+| `code_intelligence`                                                                                                        | `symbols`、`diagnostics`、`definition`、`references`、`completions`、`hover`；行列从 1 开始                                    |
+| `list_guides`                                                                                                              | 定位 AGENTS、GEMINI、CLAUDE、SKILL 和规则/工作流 Markdown；用 `read_file` 读取                                                 |
+| `read_image` / `import_image`                                                                                              | 读取图片或导入新图片，支持 PNG/JPEG/WebP/GIF                                                                                   |
+| `export_file`                                                                                                              | 在 MCP 会话内按偏移读取允许的文件，返回 Base64 分块，不生成公开链接                                                            |
+| `propose_changes`                                                                                                          | 提交批量编辑，可选 `verifyCommand` 指定写入后按全局权限执行的实际命令                                                          |
+| `review_list` / `review_status`                                                                                            | 查询本进程最近的审批记录；可等待最多 20 秒                                                                                     |
+| `checkpoint_list` / `checkpoint_restore`                                                                                   | 最近 40 个检查点摘要、申请反向修改，不覆盖更新过的文件                                                                         |
+| `git_inspect` / `git_change`                                                                                               | 状态、历史、差异、分支和 Git 写操作；必须选择仓库根目录                                                                        |
+| `job_start` / `job_logs` / `job_stop`                                                                                      | 请求启动命令、查询日志和退出码、直接停止 Orbit 自己启动的任务                                                                  |
+| `browser_test`                                                                                                             | 隔离浏览器执行步骤，返回可访问性快照、截图、日志和网络摘要                                                                     |
+| `workspace_memory_read` / `workspace_memory_update`                                                                        | 读取或更新当前工作区记忆（最多 4000 字符，保留最近 3 份覆盖快照）；更新需带当前 `version`                                      |
+| `workspace_note_list` / `workspace_note_read` / `workspace_note_save` / `workspace_note_archive` / `workspace_note_delete` | 当前工作区独立笔记，支持按行分页读取（`from`/`limit`）、归档与删除（审批模式下删除需审批）；更新需带 `id` 和当前 `version`     |
+| `global_note_list` / `global_note_read` / `global_note_save` / `global_note_archive` / `global_note_delete`                | 跨工作区共享的全局笔记，支持按行分页读取（`from`/`limit`）、归档与删除（审批模式下删除需审批）；更新需带 `id` 和当前 `version` |
+| `conversation_save`                                                                                                        | 将本次会话按序写入工作区或全局会话（支持追加与 `toolCalls` 记录；压缩遵循 `conversationPolicy.compress`）                      |
 
-所有权限模式都注册完整工具集。Orbit 不限制每轮工具调用次数，客户端自身的限制不由 Orbit 控制。检查点只覆盖 Orbit 文件工具，不覆盖 Git、外部编辑器、命令或网页副作用。JS/TS 智能分析使用独立工作线程和虚拟文件系统，只读取可见源码及内置 TypeScript 库，不加载项目插件、`tsconfig`、`node_modules` 或外部类型，最多 400 份源码；可指定 `dir` 缩小范围。真实编译结果以项目命令为准。代码搜索和目录遍历有数量、大小或时间上限，大型项目请分目录查询。
+所有权限模式都注册完整工具集。`list_files`、`read_file`、`read_context`、`search_code`、`list_guides`、`read_image`、`import_image`、`export_file`、`code_intelligence`、`propose_changes`、`checkpoint_list`、`checkpoint_restore` 和 `job_start` 均支持可选的 `grantId` 参数以在临时授权目录内操作（仍受全局权限预设约束）。Orbit 不限制每轮工具调用次数，客户端自身的限制不由 Orbit 控制。检查点只覆盖 Orbit 文件工具，不覆盖 Git、外部编辑器、命令或网页副作用。JS/TS 智能分析使用独立工作线程和虚拟文件系统，只读取可见源码及内置 TypeScript 库，不加载项目插件、`tsconfig`、`node_modules` 或外部类型，最多 400 份源码；可指定 `dir` 缩小范围。真实编译结果以项目命令为准。代码搜索和目录遍历有数量、大小或时间上限，大型项目请分目录查询。
 
 还提供资源 `orbit://project/info`，以及带 `task` 参数的 `implement`、`review`、`verify` 三个提示模板。它们需要客户端支持。
 

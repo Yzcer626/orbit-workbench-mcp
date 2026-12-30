@@ -19,12 +19,12 @@ Sandbox and Workspace modes require Linux or the default WSL 2 distribution on W
 
 Clients call `job_start`; use Jobs to inspect logs and stop tasks. Requests expire in ten minutes. Denying an edit prevents its verification command. The command follows the global mode. [Tool lifecycle](mcp-tools.en.md)
 
-**Review the diff, then the command.** After you approve the edit, Orbit saves a local checkpoint and requests approval for the test. Denying the test does not undo the edit. To reverse it, preview a restore under **History → Checkpoints**. Orbit blocks a restore that would overwrite newer edits. Checkpoints cannot undo Git, shell, browser or external editor effects. Status, note saving and stopping jobs need no extra approval. [Handoffs](antigravity.en.md) always need separate authorization.
+**Review the diff, then the command.** After you approve the edit, Orbit saves a local checkpoint and requests approval for the test. Denying the test does not undo the edit. To reverse it, preview a restore under **History → Checkpoints**. Orbit blocks a restore that would overwrite newer edits. Checkpoints cannot undo Git, shell, browser or external editor effects. Status, note saving and stopping jobs need no extra approval; MCP note deletion and temporary directory grant operations follow the global policy. [Handoffs](antigravity.en.md) always need separate authorization.
 
 ## Switch workspaces
 
 **Stop running jobs first.** Click the workspace name at the top. In the web console, select a previous directory or enter an absolute path. In the Windows plugin, select a previous folder or use **Choose local folder**, verify the resolved path and permissions, then select **Open workspace**.
 
-**The MCP URL and grants stay the same. Every connected client now has access to the new folder.** Switching cancels pending reviews, handoffs and unfinished pairing. Notes and checkpoints stay separate for each folder. Plugin tabs reconnect and cannot submit stale actions to the new folder. [Opening the plugin in a conversation](antigravity.en.md) also matches the workspace automatically without changing the default startup project.
+**The MCP URL and grants stay the same. Every connected client now has access to the new folder.** Switching loads the target folder's saved `ignore` and `browserOrigins` (defaulting to empty lists instead of inheriting the previous project's `ignore`), and cancels pending reviews, handoffs, unfinished pairing and temporary directory grants. Notes and checkpoints stay separate for each folder. Plugin tabs reconnect and cannot submit stale actions to the new folder. [Opening the plugin in a conversation](antigravity.en.md) also matches the workspace automatically without changing the default startup project.
 
 ![Orbit Changes showing the counter diff, the proposed test command, and the Approve once and Deny buttons](assets/approval-en.png)
