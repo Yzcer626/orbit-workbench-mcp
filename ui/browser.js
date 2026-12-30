@@ -19,6 +19,12 @@ if (fragment.startsWith('open=')) {
 }
 if (key) sessionStorage.setItem('orbit', key);
 
+function apiTimeoutMs() {
+  const raw = Number(localStorage.getItem('apiTimeoutSec'));
+  const sec = Number.isFinite(raw) && raw >= 15 && raw <= 300 ? Math.round(raw) : 60;
+  return sec * 1000;
+}
+
 async function api(path, data, locale, projectId) {
   const res = await fetch('/api/' + path, {
     method: data === undefined ? 'GET' : 'POST',
@@ -30,7 +36,7 @@ async function api(path, data, locale, projectId) {
     },
     body: JSON.stringify(data),
     redirect: 'error',
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(apiTimeoutMs()),
   });
   if (res.status === 401) throw new Error(t('reopenConsole'));
   const raw = await res.text();

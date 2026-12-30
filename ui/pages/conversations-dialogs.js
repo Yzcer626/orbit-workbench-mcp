@@ -265,19 +265,17 @@ export async function openPreviewDialog(
   turn,
   compact = false,
   context = false,
-  notes = [],
   target = helpers.ctx.session,
 ) {
   const req = ++previewSerial;
   const { ctx, call, params } = helpers;
-  const { dialog, close, refresh, data } = ctx;
+  const { dialog, close, refresh } = ctx;
   await call('update', { id: c.id, turn });
   if (req !== previewSerial) return;
   const snapshot = await call('preview', {
     ...params(c, turn),
     compact,
     context,
-    notes,
     session: target,
   });
   if (req !== previewSerial) return;
@@ -314,33 +312,16 @@ export async function openPreviewDialog(
   sync();
   const useContext = chatCheck();
   useContext.checked = context;
-  const selected = [...(data.workspaceNotes || []), ...(data.globalNotes || [])]
-    .filter((a) => a.status !== 'archived')
-    .map((a) => {
-      const box = chatCheck();
-      box.checked = notes.includes(a.id);
-      return { id: a.id, box, node: el('label', 'flex', box, a.title) };
-    });
-  const boxes = [useContext, ...selected.map((s) => s.box)];
   const refreshPreview = async (short = compact) => {
-    for (const box of boxes) box.disabled = true;
+    useContext.disabled = true;
     try {
-      await openPreviewDialog(
-        helpers,
-        c,
-        turn,
-        short,
-        useContext.checked,
-        selected.filter((s) => s.box.checked).map((s) => s.id),
-        session,
-      );
+      await openPreviewDialog(helpers, c, turn, short, useContext.checked, session);
     } catch (e) {
-      for (const box of boxes) box.disabled = false;
+      useContext.disabled = false;
       ctx.error(e);
     }
   };
   useContext.onchange = () => void refreshPreview();
-  for (const s of selected) s.box.onchange = () => void refreshPreview();
   const download = () => {
     const url = URL.createObjectURL(new Blob([body], { type: 'text/markdown' }));
     const a = el('a');
@@ -359,14 +340,13 @@ export async function openPreviewDialog(
           s.id === 'console' ? t('exportOnly') : t.sessionLabel(s) + ' · ' + s.id.slice(0, 8),
         ]),
         session,
-        (id) => openPreviewDialog(helpers, c, turn, compact, context, notes, id),
+        (id) => openPreviewDialog(helpers, c, turn, compact, context, id),
       ),
     ),
     hint(`${t.session(session)} · ${new Date(snapshot.until).toLocaleTimeString(t.locale)} · #${turn}`),
     hint(t('shareWarning')),
     section('preview-scope', t('contextScope'), [
       el('label', 'flex', useContext, t('attachContext')),
-      ...selected.map((s) => s.node),
       flex(
         ...[false, true].map((short) =>
           button(
@@ -380,7 +360,7 @@ export async function openPreviewDialog(
     hint(`${t('included')}: ${range.included.join(', ')}`),
     el(
       'p',
-      'warn',
+      range.omitted.length || range.clipped.length ? 'warn' : '',
       range.omitted.length || range.clipped.length
         ? `${t('omitted')} · ${range.omitted.join(', ')} / ${t('clipped')} · ${range.clipped.join(', ')}`
         : t('noTrimming'),

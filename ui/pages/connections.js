@@ -67,6 +67,7 @@ export function connect(ctx) {
     );
   const oauthTitle = t('geminiWeb') + ' · OAuth';
   const pair = button(t('pair'), () => auth('pair'), 'outline');
+  pair.disabled = !ctx.data.oauthEnabled;
   return el(
     'div',
     'stack control-page',

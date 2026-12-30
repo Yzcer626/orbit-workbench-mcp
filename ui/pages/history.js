@@ -19,7 +19,15 @@ import {
   reviewTitle,
 } from '../shared.js';
 const noteBodyCache = new Map();
+const memoryDrafts = new Map();
 let noteScope = 'workspace';
+export function hasUnsavedMemoryDraft(projectId) {
+  const draft = projectId ? memoryDrafts.get(projectId) : null;
+  return !!(draft && draft.body !== draft.baseBody);
+}
+export function clearMemoryDraft(projectId) {
+  if (projectId) memoryDrafts.delete(projectId);
+}
 function activityTitle(a) {
   const action = t.value('status', t.value('event', a.event));
   let subject = t.value('kind', a.kind);
@@ -104,6 +112,7 @@ export function historyViews(ctx) {
   }
   return {
     memory: () => {
+      const projectId = ctx.data.projectId;
       const mem = ctx.data.memory || {
         body: '',
         version: '',
@@ -112,17 +121,43 @@ export function historyViews(ctx) {
         maxChars: 4000,
         snapshots: [],
       };
+      const draft = projectId ? memoryDrafts.get(projectId) : null;
+      const bgChanged = !!(draft && draft.baseVersion && mem.version && draft.baseVersion !== mem.version);
       const bodyInput = /** @type {HTMLTextAreaElement} */ (el('textarea'));
-      bodyInput.value = mem.body || '';
+      bodyInput.value = draft ? draft.body : mem.body || '';
       bodyInput.rows = 14;
       bodyInput.maxLength = mem.maxChars || 4000;
       bodyInput.placeholder = t('memoryPlaceholder');
       const counter = hint(t('memoryChars', { count: bodyInput.value.length, max: mem.maxChars || 4000 }));
+      const dirtyHint = el('small', 'warn', t('unsavedDraft'));
+      dirtyHint.hidden = !hasUnsavedMemoryDraft(projectId);
+      const discardBtn = button(
+        t('discardDraft'),
+        () => {
+          clearMemoryDraft(projectId);
+          return refresh(true);
+        },
+        'outline',
+      );
+      discardBtn.hidden = !hasUnsavedMemoryDraft(projectId);
       bodyInput.oninput = () => {
         counter.textContent = t('memoryChars', {
           count: bodyInput.value.length,
           max: mem.maxChars || 4000,
         });
+        if (projectId) {
+          const existing = memoryDrafts.get(projectId);
+          const baseVersion = existing?.baseVersion ?? mem.version;
+          const baseBody = existing?.baseBody ?? (mem.body || '');
+          if (bodyInput.value === baseBody && baseVersion === mem.version) {
+            memoryDrafts.delete(projectId);
+          } else {
+            memoryDrafts.set(projectId, { body: bodyInput.value, baseVersion, baseBody });
+          }
+          const dirty = hasUnsavedMemoryDraft(projectId);
+          dirtyHint.hidden = !dirty;
+          discardBtn.hidden = !dirty;
+        }
       };
       const snapshots = mem.snapshots || [];
       return el(
@@ -139,19 +174,37 @@ export function historyViews(ctx) {
               prefToggle('memoryInject', 'memoryInject', 'memoryInjectHint'),
               prefToggle('memoryAutoWrite', 'memoryAutoWrite', 'memoryAutoWriteHint'),
             ),
+            bgChanged &&
+              row(
+                el('small', 'warn', t('memoryBackgroundChanged')),
+                '',
+                button(
+                  t('reloadLatest'),
+                  () => {
+                    clearMemoryDraft(projectId);
+                    return refresh(true);
+                  },
+                  'outline',
+                ),
+              ),
             bodyInput,
             flex(
               button(
                 t('saveNote'),
                 async () => {
-                  await api('memory', { body: bodyInput.value, version: mem.version });
+                  const currentDraft = projectId ? memoryDrafts.get(projectId) : null;
+                  const version = currentDraft?.baseVersion ?? mem.version;
+                  await api('memory', { body: bodyInput.value, version });
+                  clearMemoryDraft(projectId);
                   toast(t('memorySaved'));
                   await refresh(true);
                 },
                 'primary',
               ),
+              discardBtn,
               copy(() => bodyInput.value),
               counter,
+              dirtyHint,
               mem.at && hint(dateTime(mem.at)),
             ),
           ),
@@ -171,6 +224,7 @@ export function historyViews(ctx) {
                       t('rollbackMemoryHint'),
                       async () => {
                         await api('memory/rollback', { version: snap.version });
+                        clearMemoryDraft(projectId);
                         close();
                         toast(t('memoryRestored'));
                         await refresh(true);
@@ -233,6 +287,7 @@ export function historyViews(ctx) {
                   noteBodyCache.delete(
                     `${scope === 'global' ? 'global' : ctx.data.projectId}:${a.id}:${a.version}`,
                   );
+                  close();
                   await refresh(true);
                 },
                 { subject: a.title, action: t('deleteNote'), danger: true },

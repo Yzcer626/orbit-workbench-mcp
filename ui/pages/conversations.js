@@ -137,10 +137,9 @@ export async function conversations(ctx) {
     renderItems();
   };
   renderItems();
-  const toggle = button(archived ? t('recent') : t('archived'), () => {
+  const toggle = button(archived ? t('recent') : t('archived'), async () => {
     archived = !archived;
-    toggle.textContent = t(archived ? 'recent' : 'archived');
-    renderItems();
+    await refresh(true);
   });
   if (archived || list.items.some((i) => i.archived)) sourceActions.append(toggle);
   const sidebar = stack(scopeBar, sourceActions, query, ...problems, items);
@@ -155,7 +154,9 @@ export async function conversations(ctx) {
           hint(`#${i + 1} · ${turn.complete ? t('complete') : t('incomplete')}`),
         );
         for (const m of turn.messages) {
-          block.append(el('b', m.role, `${t.value('role', m.role)} · ${m.at || ''}`));
+          block.append(
+            el('b', m.role, m.at ? `${t.value('role', m.role)} · ${m.at}` : t.value('role', m.role)),
+          );
           if (m.role === 'tool' && Array.isArray(m.calls) && m.calls.length) {
             block.append(
               pre(

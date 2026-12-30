@@ -100,24 +100,28 @@ export function reviewList(ctx, items) {
         }
       }
       if (r.status === 'pending') {
-        const decide = async (action) => {
-          await api(`reviews/${r.id}/${action}`, {});
-          await refresh(true);
-        };
+        const allowDisabled = ctx.data.busy || r.mode !== ctx.data.permissions.mode;
         const allow = button(t('approveOnce'), () => decide('approve'), 'primary', 'check');
-        allow.disabled = ctx.data.busy || r.mode !== ctx.data.permissions.mode;
+        const deny = button(t('deny'), () => decide('deny'), 'outline danger');
+        allow.disabled = allowDisabled;
+        const decide = async (action) => {
+          allow.disabled = true;
+          deny.disabled = true;
+          try {
+            await api(`reviews/${r.id}/${action}`, {});
+            await refresh(true);
+          } catch (e) {
+            allow.disabled = allowDisabled;
+            deny.disabled = false;
+            throw e;
+          }
+        };
         if (r.mode !== ctx.data.permissions.mode) box.append(el('small', 'warn', t('pendingMode')));
         box.append(
           hint(
             t(r.kind === 'job' ? 'commandWarning' : r.kind === 'read' ? 'readWarning' : 'approvalScope'),
           ),
-          el(
-            'div',
-            'sticky flex',
-            allow,
-            button(t('deny'), () => decide('deny'), 'outline danger'),
-            hint(t('expires') + time(r.until)),
-          ),
+          el('div', 'sticky flex', allow, deny, hint(t('expires') + time(r.until))),
         );
       }
       return box;

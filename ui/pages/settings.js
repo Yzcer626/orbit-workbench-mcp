@@ -78,6 +78,26 @@ export function settings(ctx) {
     };
     themes.append(el('label', '', input, el('span', '', t(value))));
   }
+  const savedTimeout = Number(ctx.platform.preferences?.getItem('apiTimeoutSec'));
+  const currentTimeout =
+    Number.isFinite(savedTimeout) && savedTimeout >= 15 && savedTimeout <= 300
+      ? String(Math.round(savedTimeout))
+      : '60';
+  const timeoutSelect = select(
+    [
+      ['15', '15 s'],
+      ['30', '30 s'],
+      ['60', '60 s'],
+      ['120', '120 s'],
+      ['180', '180 s'],
+      ['300', '300 s'],
+    ],
+    currentTimeout,
+    (value) => {
+      ctx.platform.preferences?.setItem('apiTimeoutSec', value);
+    },
+  );
+  timeoutSelect.setAttribute('aria-label', t('apiTimeout'));
   const prefToggle = (key, labelKey, hintKey) => {
     const input = /** @type {HTMLInputElement} */ (el('input'));
     input.type = 'checkbox';
@@ -152,6 +172,7 @@ export function settings(ctx) {
         help(t('doctor'), t('doctorHint')),
         ctx.data.startup && button(t('startup.stop'), ctx.stopOrbit, 'outline danger'),
       ),
+      !ctx.platform.embedded && row(explain(t('apiTimeout'), t('apiTimeoutHint')), '', timeoutSelect),
     ),
   );
 }

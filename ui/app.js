@@ -21,7 +21,7 @@ import { reviewList } from './pages/reviews.js';
 import { jobs, jobDuration } from './pages/jobs.js';
 import { connect } from './pages/connections.js';
 import { workspacePicker } from './pages/workspaces.js';
-import { historyViews } from './pages/history.js';
+import { historyViews, hasUnsavedMemoryDraft, clearMemoryDraft } from './pages/history.js';
 import { conversations, resetConversations } from './pages/conversations.js';
 import { platform } from './browser.js';
 const $ = (id) => document.getElementById(id);
@@ -122,6 +122,12 @@ window.addEventListener('orbit-error', (e) => {
   if (e instanceof CustomEvent) error(e.detail);
 });
 window.addEventListener('unhandledrejection', (e) => error(e.reason));
+window.addEventListener('beforeunload', (e) => {
+  if (tab === 'memory' && hasUnsavedMemoryDraft(state?.projectId)) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 window.addEventListener('resize', dismissHelp);
 document.addEventListener('scroll', dismissHelp, true);
 document.addEventListener('keydown', (e) => {
@@ -240,6 +246,18 @@ function copy(text, title = t('copy')) {
   );
 }
 function go(next, id) {
+  if (tab === 'memory' && next !== 'memory' && hasUnsavedMemoryDraft(state?.projectId)) {
+    confirmAction(
+      t('unsavedDraftTitle'),
+      t('unsavedDraftLeave'),
+      () => {
+        clearMemoryDraft(state?.projectId);
+        go(next, id);
+      },
+      { danger: true, action: t('leaveWithoutSaving') },
+    );
+    return;
+  }
   close();
   if (next !== tab) $('toast').hidden = true;
   scroll[tab] = $('content').scrollTop;
@@ -478,9 +496,11 @@ async function refresh(force = false) {
     }
     if (next.permissions.mode !== state?.permissions.mode) force = true;
     const historyChanged = next.historyRevision !== state?.historyRevision;
+    const memoryChanged = !!state?.memory?.version && next.memory?.version !== state.memory.version;
     // Defer a new selection while a handoff or source dialog is being reviewed.
     if (historyChanged && tab === 'chat' && modal.open) next.historyRevision = state?.historyRevision;
-    const changed = !state || JSON.stringify(next) !== JSON.stringify(state);
+    const stableState = (v) => JSON.stringify(v, (k, val) => (k === 'remainingMs' ? undefined : val));
+    const changed = !state || stableState(next) !== stableState(state);
     if (!next.sessions.some((s) => s.id === session)) session = 'console';
     state = next;
     $('offline').hidden = true;
@@ -495,6 +515,7 @@ async function refresh(force = false) {
       force ||
       pendingRender ||
       (tab === 'chat' && historyChanged && !modal.open) ||
+      (tab === 'memory' && memoryChanged && !modal.open) ||
       (changed && !['chat', 'settings', 'memory'].includes(tab));
     if (shouldRender) {
       if (selecting) pendingRender = true;

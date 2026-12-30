@@ -75,7 +75,7 @@ export function jobs(ctx, items) {
           row(t('field.at'), dateTime(j.at)),
           row(t('field.mode'), modes[j.decision.mode]),
           j.shell && row(t('field.shell'), j.shell),
-          row(t('workspace'), ctx.data.root),
+          row(t('workspace'), j.cwd || ctx.data.root),
           row(t('field.jobId'), j.id),
         ]),
         logs,

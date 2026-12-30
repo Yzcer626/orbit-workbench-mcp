@@ -1,6 +1,7 @@
 import {
   t,
   el,
+  icon,
   button,
   row,
   pill,
@@ -19,7 +20,7 @@ export function launcher(ctx) {
     t(options.openGemini ? 'startup.open' : 'startup.app'),
     async () => {
       start.disabled = true;
-      start.textContent = t('launch.opening');
+      start.replaceChildren(icon('app'), t('launch.opening'));
       try {
         const result = await ctx.api('launch', {});
         ctx.toast(t.value('launch', result.status));

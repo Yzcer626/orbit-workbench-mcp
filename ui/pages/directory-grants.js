@@ -185,7 +185,9 @@ export function directoryGrantsSection(ctx) {
     'folder',
     t('directoryGrants'),
     null,
-    explain(t('grantSectionHint'), isolated ? t('grantSandboxNote') : ''),
+    isolated
+      ? explain(t('grantSectionHint'), t('grantSandboxNote'))
+      : el('span', 'explained', t('grantSectionHint')),
     pathControl,
     field(t('grantLabel'), labelInput),
     flex(
